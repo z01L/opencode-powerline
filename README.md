@@ -14,7 +14,7 @@ It merges two things:
 
 ```
  Left (gemini's chain):            Right (the metrics):
- [AGENT] [✦ model] [ folder] [ branch +12 -3]   [↯ speed] [▐ctx▌] [⧉ cache] [$cost] [ time] [shells]
+ [AGENT] [✦ model] [ folder] [ branch +12 -3]   [shells] [↯ speed] [▐ctx▌] [⧉ cache] [$cost] [ time]
 ```
 
 ## Layout
@@ -22,12 +22,13 @@ It merges two things:
 | Side | Segments | Source |
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model, folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
-| **Right** | speed (↯ sliding, μ turn average), context window (bar, %, tokens), cache share, cost, elapsed time, running shells | `@rashidrazak/opencode-status-line`'s default segment set |
+| **Right** | running shells, speed (↯ sliding, μ turn average), context window (bar, %, tokens), cache share, cost, elapsed time | `@rashidrazak/opencode-status-line`'s default segment set |
 
-Speed sits at the start of the right section on purpose: it is the most
-volatile reading, and in a right-anchored chain a width change shifts only
-the segments to its left. Pinned to the front, its flux is absorbed by the
-empty gap and the stable segments never move.
+The two readings that swing in and out — shells (starting or stopping) and
+speed (its gauge and figures appearing and resting) — sit at the start of the
+right section on purpose. In a right-anchored chain a width change shifts
+only the segments to its left, so pinned to the front their flux is absorbed
+by the empty gap and the stable segments never move.
 
 The uncommitted-change counts live in the left git segment (gemini's
 placement), so the right side carries the metrics only. Ahead/behind counts

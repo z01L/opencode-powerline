@@ -553,19 +553,25 @@ export default Plugin.define({
 
     /**
      * The right chain — the metrics @rashidrazak/opencode-status-line
-     * presents: speed, context, cache, cost, time, shells. Speed goes first
-     * so its constant flux never shifts the stable segments: in a
-     * right-anchored chain a width change moves only what sits left of it,
-     * and with speed at the start there is nothing left of it inside the
-     * right section — the empty gap absorbs its changes. The context segment
-     * wears gemini's pressure shades (surface below 50%, orange from 50, red
-     * from 80); the dark segments alternate so no two neighbours repeat a
-     * shade.
+     * presents: shells, speed, context, cache, cost, time. The two readings
+     * that swing in and out — shells (a shell starting or stopping) and speed
+     * (its gauge and figures appearing and resting) — take the front seats,
+     * so in a right-anchored chain there is nothing left of them to shift:
+     * the empty gap absorbs their flux and the stable segments hold still.
+     * The context segment wears gemini's pressure shades (surface below 50%,
+     * orange from 50, red from 80); the dark segments alternate so no two
+     * neighbours repeat a shade.
      */
     const rightChain = (r: Readings, level: Level): Segment[] => {
       const segments: Segment[] = []
 
-      // Speed first — the most volatile reading, pinned to the darkest shade
+      // Shells first — it swings in and out as shells start and stop, so it
+      // takes the front seat and the gap absorbs the change.
+      if (level.shells !== false && r.shells > 0) {
+        segments.push(seg(TN.surface, [p(shellsLabel(r.shells), TN.orange)]))
+      }
+
+      // Speed next — the most volatile reading, pinned to the darkest shade
       // so it never collides with the context segment's threshold colour.
       {
         const parts: Part[] = []
@@ -624,8 +630,8 @@ export default Plugin.define({
         segments.push(seg(bg, parts))
       }
 
-      // Alternate beneath the last segment (speed, or context when no speed
-      // is on yet) so no two neighbours repeat a shade.
+      // Alternate beneath the context segment so no two neighbours repeat a
+      // shade.
       let next = oppositeDark(segments[segments.length - 1]!.bg)
 
       if (level.cache !== false) {
@@ -651,10 +657,6 @@ export default Plugin.define({
           segments.push(seg(next, [p(ICON_CLOCK, TN.cyan), p(` ${duration(r.now - created)}`, TN.fg)]))
           next = oppositeDark(next)
         }
-      }
-
-      if (level.shells !== false && r.shells > 0) {
-        segments.push(seg(next, [p(shellsLabel(r.shells), TN.orange)]))
       }
 
       return segments

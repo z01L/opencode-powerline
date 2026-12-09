@@ -553,13 +553,47 @@ export default Plugin.define({
 
     /**
      * The right chain — the metrics @rashidrazak/opencode-status-line
-     * presents: context, cache, speed, cost, time, shells. The context
-     * segment wears gemini's pressure shades (surface below 50%, orange from
-     * 50, red from 80); the dark segments alternate beneath it so no two
-     * neighbours repeat a shade.
+     * presents: speed, context, cache, cost, time, shells. Speed goes first
+     * so its constant flux never shifts the stable segments: in a
+     * right-anchored chain a width change moves only what sits left of it,
+     * and with speed at the start there is nothing left of it inside the
+     * right section — the empty gap absorbs its changes. The context segment
+     * wears gemini's pressure shades (surface below 50%, orange from 50, red
+     * from 80); the dark segments alternate so no two neighbours repeat a
+     * shade.
      */
     const rightChain = (r: Readings, level: Level): Segment[] => {
       const segments: Segment[] = []
+
+      // Speed first — the most volatile reading, pinned to the darkest shade
+      // so it never collides with the context segment's threshold colour.
+      {
+        const parts: Part[] = []
+        if (r.live !== undefined) {
+          if (level.gauge !== false && r.meter !== undefined) {
+            const peak = Math.max(gaugePeak(r.meter), r.live)
+            parts.push(...bar((r.live / peak) * 100, 5, speedColor(r.live), TN.comment), p(" ", TN.fg))
+          }
+          parts.push(p(`↯ ${formatRate(r.live)}`, speedColor(r.live)))
+        }
+        if (r.cum !== undefined) {
+          if (r.live !== undefined) parts.push(p(" · ", TN.comment))
+          parts.push(p(`μ ${formatRate(r.cum)}`, speedColor(r.cum)))
+        }
+        if (parts.length > 0) {
+          parts.push(p(" tok/s", TN.comment))
+          segments.push(seg(TN.bg, parts))
+        } else if (r.meter?.final !== undefined) {
+          // At rest: the last settled figure, dimmed.
+          segments.push(
+            seg(TN.bg, [
+              p(`↯ ${formatRate(r.meter.final.tps)}`, TN.comment),
+              p(" tok/s", TN.comment),
+            ]),
+          )
+        }
+        // Nothing measured yet: the segment stays off until the first stream.
+      }
 
       {
         const used = contextUsed(r.window.tokens)
@@ -590,7 +624,9 @@ export default Plugin.define({
         segments.push(seg(bg, parts))
       }
 
-      let next = oppositeDark(segments[0]!.bg)
+      // Alternate beneath the last segment (speed, or context when no speed
+      // is on yet) so no two neighbours repeat a shade.
+      let next = oppositeDark(segments[segments.length - 1]!.bg)
 
       if (level.cache !== false) {
         const share = cacheShare(r.window.tokens)
@@ -599,36 +635,6 @@ export default Plugin.define({
         if (level.tokens !== false) parts.push(p(` — ${compact(read)}`, TN.comment))
         segments.push(seg(next, parts))
         next = oppositeDark(next)
-      }
-
-      {
-        const parts: Part[] = []
-        if (r.live !== undefined) {
-          if (level.gauge !== false && r.meter !== undefined) {
-            const peak = Math.max(gaugePeak(r.meter), r.live)
-            parts.push(...bar((r.live / peak) * 100, 5, speedColor(r.live), TN.comment), p(" ", TN.fg))
-          }
-          parts.push(p(`↯ ${formatRate(r.live)}`, speedColor(r.live)))
-        }
-        if (r.cum !== undefined) {
-          if (r.live !== undefined) parts.push(p(" · ", TN.comment))
-          parts.push(p(`μ ${formatRate(r.cum)}`, speedColor(r.cum)))
-        }
-        if (parts.length > 0) {
-          parts.push(p(" tok/s", TN.comment))
-          segments.push(seg(next, parts))
-          next = oppositeDark(next)
-        } else if (r.meter?.final !== undefined) {
-          // At rest: the last settled figure, dimmed.
-          segments.push(
-            seg(next, [
-              p(`↯ ${formatRate(r.meter.final.tps)}`, TN.comment),
-              p(" tok/s", TN.comment),
-            ]),
-          )
-          next = oppositeDark(next)
-        }
-        // Nothing measured yet: the segment stays off until the first stream.
       }
 
       if (level.cost !== false) {

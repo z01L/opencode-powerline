@@ -1,0 +1,112 @@
+# opencode-statusline-powerline
+
+A Tokyo Night **powerline** status line for [OpenCode](https://opencode.ai) v2's TUI.
+
+It merges two things:
+
+- **The look of [`~/git/geminiStatusline`](../geminiStatusline)** — Powerlevel10k-style
+  segments with background colours, `` arrows, Nerd Font icons, and the
+  same Tokyo Night palette.
+- **The information [`@rashidrazak/opencode-status-line`](https://github.com/rashidrazak/opencode-status-line)
+  presents** — context window, cache, streaming speed, cost, elapsed time,
+  uncommitted changes and running shells. Useful when running local models,
+  where tok/s and context pressure are the numbers that matter.
+
+```
+ Left (gemini's chain):            Right (the metrics):
+ [AGENT] [✦ model] [ folder] [ branch +12 -3]   [▐ctx▌] [⧉ cache] [↯ speed] [$cost] [ time] [shells]
+```
+
+## Layout
+
+| Side | Segments | Source |
+|------|----------|--------|
+| **Left** | agent (when the session record carries one), model, folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
+| **Right** | context window (bar, %, tokens), cache share, speed (↯ sliding, μ turn average), cost, elapsed time, running shells | `@rashidrazak/opencode-status-line`'s default segment set |
+
+The uncommitted-change counts live in the left git segment (gemini's
+placement), so the right side carries the metrics only. Ahead/behind counts
+are not shown: OpenCode's VCS API exposes the branch and file changes, but
+not upstream tracking — and reading them would mean spawning `git`, which
+this plugin never does.
+
+Threshold colours follow geminiStatusline: the context segment is surface
+below 50%, orange from 50%, red from 80; speed figures are green ≥ 50 tok/s,
+yellow ≥ 20, red below.
+
+## Install
+
+Requires OpenCode v2. The plugin is CLI-only, so it is loaded from
+`~/.config/opencode/cli.json`:
+
+```json
+{
+  "plugins": ["-opencode.prompt.footer", "/Users/zollim/_git/opencodeStatusLine"]
+}
+```
+
+OpenCode transpiles the TSX on load and resolves the imports itself — there
+is nothing to build and no `node_modules` to install. Changes to the source
+hot-reload; the per-session speed meters survive a reload (they live on
+`globalThis`).
+
+The line appears at the bottom of the window (the `app` slot) while a
+session is open, with the same two-column indent and breathing room the
+upstream plugin uses.
+
+## Why TypeScript, and where the performance went
+
+OpenCode's TUI plugins are JS/TS modules loaded into OpenCode's Bun runtime
+and rendered through OpenTUI/Solid — there is no compiled-plugin ABI, and no
+native shell-command status-line hook in OpenCode's config. A Rust/Go helper
+would add process spawns and IPC on every repaint for arithmetic that costs
+nanoseconds in-process, so the rewrite stays TypeScript and takes the wins
+where they are real:
+
+- **~5,800 lines → ~1,300.** The upstream configuration system, palette
+  indirection, multi-surface placement, guard layers, statistics history,
+  hold modes and resume seeding are gone; only the readings the line shows
+  remain.
+- **One computation per paint.** Session record, context window, branch,
+  diff, shells and speed readings are read once; every compaction level for
+  a narrow pane re-renders from those readings instead of re-reading.
+- **Precomputed colours.** The Tokyo Night palette is constants — no theme
+  resolution per run, no per-run colourizer guards.
+- **Tickers that stop.** The 250 ms repaint loop runs only while something
+  is streaming; a 1 s heartbeat keeps the elapsed clock honest while idle.
+- **No `git` subprocess.** Branch and change counts come from OpenCode's
+  cached VCS registry (`location.vcs.info`, `client.vcs.status`), refreshed
+  on a 5 s interval and re-asked after each turn.
+
+The speed estimation keeps the parts that make the figures honest: streamed
+characters bucketed per 100 ms, separate calibrated chars-per-token ratios
+for reasoning and output (EMA, bounded), a decode clock that counts inter-
+delta gaps up to a cap so tool runs and stalls do not crater the figure,
+settlement against the host's exact token counts, and a per-turn fold for
+the μ average.
+
+### Deliberate simplifications vs upstream
+
+- **No resume seeding.** After a TUI restart or plugin reload, the speed
+  segment stays off until the next stream settles (the upstream plugin
+  reconstructs the last figure from stored messages; that machinery is ~150
+  lines of edge cases).
+- **No queued-prompt turn splitting.** The μ average folds everything under
+  one execution busy period; upstream splits queued deliveries into their
+  own turns. The sliding ↯ figure is unaffected.
+- **No stats dialog, no config file, no palettes.** One theme, one layout,
+  compaction chosen by width.
+
+## Files
+
+| File | Role |
+|------|------|
+| `src/tui.tsx` | Plugin entry: event wiring, host reads, segments, compaction, slot |
+| `src/meter.ts` | The lean speed meter (sliding, cumulative, calibration) |
+| `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars |
+| `src/format.ts` | Token counts, money, duration, truncation |
+
+## Credits
+
+- Estimation approach and host-API patterns: [@rashidrazak/opencode-status-line](https://github.com/rashidrazak/opencode-status-line) (MIT).
+- Theme, powerline geometry and compaction approach: `~/git/geminiStatusline` (personal project).

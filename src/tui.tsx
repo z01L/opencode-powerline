@@ -15,6 +15,12 @@
  * from them; the 250ms ticker runs only while something is streaming, and a
  * 1s heartbeat keeps the elapsed clock honest while idle.
  *
+ * Per-paint reads stay off the heavy structures: the model catalogue is
+ * resolved once per entry (invalidated by the host's own update events), the
+ * context window scans the transcript newest-first and stops at the occupant,
+ * and a paint whose cells did not move hands back the previous array so Solid
+ * suppresses the re-render entirely.
+ *
  * Speed figures are estimated from streamed characters, calibrated against
  * the exact token counts each settled step reports, and folded per turn —
  * see meter.ts. Uncommitted changes come from the host's VCS registry; no
@@ -35,6 +41,7 @@ import {
   p,
   bar,
   oppositeDark,
+  partsEqual,
   renderLeftChain,
   renderRightChain,
   chainWidth,
@@ -70,7 +77,10 @@ import {
   cacheShare,
   shellsLabel,
   truncate,
+  latestWindow,
+  type ModelRef,
   type TokenRecord,
+  type WindowRow,
 } from "./format.ts"
 
 /** How often the line repaints while something is streaming. */
@@ -136,15 +146,12 @@ interface DiffReading {
   at: number
 }
 
-interface ModelRef {
+/** A model catalogue entry: display name and declared context window, read defensively. */
+interface CatalogEntry {
   id?: string
   providerID?: string
-}
-
-interface StoredMessage {
-  type?: string
-  tokens?: TokenRecord
-  model?: ModelRef
+  name?: string
+  limit?: { context?: number }
 }
 
 /** One compaction level: what a narrower pane gives up, in order. */
@@ -348,6 +355,15 @@ export default Plugin.define({
       on("session.usage.updated", () => bump()),
       on("session.model.selected", () => bump()),
       on("vcs.branch.updated", () => bump()),
+      // The catalogue changed under a cached model entry: drop the cache and repaint.
+      on("model.updated", () => {
+        modelCache.clear()
+        bump()
+      }),
+      on("provider.updated", () => {
+        modelCache.clear()
+        bump()
+      }),
     ]
 
     // ---------------------------------------------------------------- reads
@@ -363,27 +379,35 @@ export default Plugin.define({
      * usage. The session record's token totals are cumulative across turns,
      * so the context and cache segments read the last request's own record.
      */
-    const windowInfo = (
-      sessionID: string,
-    ): { tokens?: TokenRecord; model?: ModelRef } => {
-      const messages = context.data.session.message.list(sessionID) as StoredMessage[] | undefined
-      let found: { tokens?: TokenRecord; model?: ModelRef } = {}
-      for (const message of messages ?? []) {
-        if (message?.type !== "assistant" || !message.tokens) continue
-        if (contextUsed(message.tokens) > 0) found = { tokens: message.tokens, model: message.model }
-      }
-      return found
-    }
+    const windowInfo = (sessionID: string): { tokens?: TokenRecord; model?: ModelRef } =>
+      latestWindow(context.data.session.message.list(sessionID) as WindowRow[] | undefined)
+
+    /**
+     * Catalogue entries are stable while a location is open, and the catalogue
+     * is large (thousands of models across providers) — resolving each one once
+     * keeps the linear scan off the per-paint path. Misses are remembered too,
+     * but only when the catalogue has loaded; an empty listing means "not yet
+     * synced", and a later `model.updated`/`provider.updated` event clears the
+     * cache so a changed entry is picked up.
+     */
+    const modelCache = new Map<string, CatalogEntry | undefined>()
+    const modelCacheKey = (model: ModelRef): string => `${model.providerID}\u0000${model.id}`
 
     /** The model's catalogue entry: its display name and declared context window. */
     const modelInfo = (model: ModelRef | undefined) => {
       if (!model?.id || !model.providerID) return undefined
+      const key = modelCacheKey(model)
+      if (modelCache.has(key)) return modelCache.get(key)
       try {
         const location = context.location ?? context.data.location.default()
-        for (const entry of context.data.location.model.list(location) ?? []) {
-          const info = entry as { id?: string; providerID?: string; name?: string; limit?: { context?: number } }
-          if (info?.id === model.id && info.providerID === model.providerID) return info
+        const entries = (context.data.location.model.list(location) ?? []) as CatalogEntry[]
+        for (const entry of entries) {
+          if (entry?.id === model.id && entry.providerID === model.providerID) {
+            modelCache.set(key, entry)
+            return entry
+          }
         }
+        if (entries.length > 0) modelCache.set(key, undefined)
       } catch {
         // The catalogue is a nicety, never a requirement.
       }
@@ -406,16 +430,19 @@ export default Plugin.define({
     }
 
     /** The shells the host is running for this session. */
-    const shellCount = (sessionID: string): number => {
+    const shellCount = (sessionID: string, location: SessionLocation): number => {
       try {
-        const location = sessionLocation(sessionID)
         const ref = location.directory
           ? { directory: location.directory, workspaceID: location.workspaceID }
           : undefined
-        const running = (
-          (context.data.shell.list(ref) ?? []) as Array<{ status?: string; metadata?: { sessionID?: string } }>
-        ).filter((shell) => shell.status === "running" && shell.metadata?.sessionID === sessionID)
-        return running.length
+        let running = 0
+        for (const shell of (context.data.shell.list(ref) ?? []) as Array<{
+          status?: string
+          metadata?: { sessionID?: string }
+        }>) {
+          if (shell.status === "running" && shell.metadata?.sessionID === sessionID) running++
+        }
+        return running
       } catch {
         return 0
       }
@@ -688,7 +715,7 @@ export default Plugin.define({
         modelName: info?.name ?? modelRef?.id,
         branch: branchOf(location),
         diff: diffReadingFor(location, now),
-        shells: shellCount(sessionID),
+        shells: shellCount(sessionID, location),
         meter,
         live,
         cum: meter !== undefined ? cumulativeRate(meter) : undefined,
@@ -709,18 +736,22 @@ export default Plugin.define({
       return joinChains(leftChain(readings, level), rightChain(readings, level), 2)
     }
 
+    /** The line a non-session route paints: shared, so the memo can hand back
+     * an unchanged reference and skip every downstream re-render. */
+    const EMPTY: Part[] = []
+
     const Line = () => {
       /** The width the host actually dealt this box, reported by layout. */
       const [fitted, setFitted] = createSignal<number | undefined>(undefined)
       /** The last good paint: a failed build holds it rather than blanking. */
-      let held: { sessionID: string; parts: Part[] } | undefined
+      let last: { sessionID: string; parts: Part[] } | undefined
 
       const view = createMemo<Part[]>(() => {
         version()
         const route = context.ui.router.current()
         if (route.type !== "session") {
-          held = undefined
-          return []
+          last = undefined
+          return EMPTY
         }
         const sessionID = route.sessionID
         const measured = fitted()
@@ -735,11 +766,17 @@ export default Plugin.define({
               : 100
         try {
           const parts = buildLine(sessionID, width, Date.now())
-          held = { sessionID, parts }
+          // Figures that did not move produce the same cells: hand back the
+          // previous array, and Solid's reference-equality memo comparison
+          // suppresses the span rebuild and the terminal diff entirely.
+          if (last !== undefined && last.sessionID === sessionID && partsEqual(last.parts, parts)) {
+            return last.parts
+          }
+          last = { sessionID, parts }
           return parts
         } catch (error) {
           console.warn("opencode-statusline-powerline: build failed", error)
-          return held !== undefined && held.sessionID === sessionID ? held.parts : []
+          return last !== undefined && last.sessionID === sessionID ? last.parts : EMPTY
         }
       })
 

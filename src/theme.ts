@@ -131,3 +131,20 @@ export function bar(pct: number, width: number, fill: string, empty: string): Pa
 export function oppositeDark(bg: string): string {
   return bg === TN.surface ? TN.bg : TN.surface
 }
+
+/**
+ * Cell-for-cell equality of two rendered lines. A paint whose figures did not
+ * move hands back the previous array instead of a fresh one, and Solid's
+ * reference-equality memo comparison then suppresses every downstream
+ * re-render: a redundant bump costs the build, nothing else.
+ */
+export function partsEqual(a: Part[], b: Part[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x.text !== y.text || x.fg !== y.fg || x.bg !== y.bg) return false
+  }
+  return true
+}

@@ -76,6 +76,15 @@ where they are real:
 - **One computation per paint.** Session record, context window, branch,
   diff, shells and speed readings are read once; every compaction level for
   a narrow pane re-renders from those readings instead of re-reading.
+- **Heavy scans stay off the paint path.** The model catalogue (thousands of
+  entries) is resolved once per model and cached, invalidated by the host's
+  own `model.updated`/`provider.updated` events; the context window scans the
+  transcript newest-first and stops at the occupant, so a long history costs
+  a handful of reads instead of all of them.
+- **No-op paints are free.** A rebuild whose cells did not move hands back the
+  previous array; Solid's reference-equality memo comparison then suppresses
+  the span rebuild and the terminal diff, so redundant event bumps cost
+  nothing visible.
 - **Precomputed colours.** The Tokyo Night palette is constants — no theme
   resolution per run, no per-run colourizer guards.
 - **Tickers that stop.** The 250 ms repaint loop runs only while something

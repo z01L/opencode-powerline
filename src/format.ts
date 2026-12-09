@@ -33,6 +33,19 @@ export interface TokenRecord {
   cache?: { read?: number; write?: number }
 }
 
+/** A model reference as the host reports it: the catalogue lookup keys on both. */
+export interface ModelRef {
+  id?: string
+  providerID?: string
+}
+
+/** The shape of a transcript row the window scan reads, defensively. */
+export interface WindowRow {
+  type?: string
+  tokens?: TokenRecord
+  model?: ModelRef
+}
+
 /**
  * Everything the model reads back — what occupies the context window. The
  * same sum OpenCode's own display uses: prompt, generated, and both cache
@@ -54,6 +67,27 @@ export function cacheShare(tokens?: TokenRecord): number | undefined {
   const used = contextUsed(tokens)
   if (used <= 0) return undefined
   return (tokens?.cache?.read ?? 0) / used
+}
+
+/**
+ * The window's occupant: the newest assistant message that has reported usage.
+ * The session record's token totals are cumulative across turns, so the
+ * context and cache segments read the last request's own record. Scanned
+ * newest-first — the occupant is nearly always the tail of the transcript —
+ * so a long history costs a handful of reads, not all of them, and only the
+ * tail rows are watched for change.
+ */
+export function latestWindow(messages: WindowRow[] | undefined): {
+  tokens?: TokenRecord
+  model?: ModelRef
+} {
+  const rows = messages ?? []
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const message = rows[i]
+    if (message?.type !== "assistant" || !message.tokens) continue
+    if (contextUsed(message.tokens) > 0) return { tokens: message.tokens, model: message.model }
+  }
+  return {}
 }
 
 /** `2 shells`, `1 shell` — the running-shell count. */

@@ -157,7 +157,6 @@ interface CatalogEntry {
 /** One compaction level: what a narrower pane gives up, in order. */
 interface Level {
   gauge?: boolean
-  contextBar?: boolean
   tokens?: boolean
   compactLeft?: boolean
   cost?: boolean
@@ -176,12 +175,10 @@ interface Level {
 const LEVELS: Level[] = [
   {},
   { gauge: false },
-  { gauge: false, contextBar: false },
-  { gauge: false, contextBar: false, tokens: false },
-  { gauge: false, contextBar: false, tokens: false, compactLeft: true, cost: false, time: false },
+  { gauge: false, tokens: false },
+  { gauge: false, tokens: false, compactLeft: true, cost: false, time: false },
   {
     gauge: false,
-    contextBar: false,
     tokens: false,
     compactLeft: true,
     cost: false,
@@ -191,7 +188,6 @@ const LEVELS: Level[] = [
   },
   {
     gauge: false,
-    contextBar: false,
     tokens: false,
     compactLeft: true,
     cost: false,
@@ -645,9 +641,6 @@ export default Plugin.define({
           }
         }
         const parts: Part[] = [p(ICON_CTX, fg)]
-        if (level.contextBar !== false && pct !== undefined) {
-          parts.push(...bar(pct, 5, fg, TN.comment), p(" ", fg))
-        }
         if (pct === undefined) {
           parts.push(p(` ${compact(used)}`, TN.comment))
         } else {

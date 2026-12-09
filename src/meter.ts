@@ -75,6 +75,10 @@ interface Turn {
 export interface Final {
   tps: number
   at: number
+  /**
+   * What the figure spans: a single step's own measurement, or a fold of more
+   * than one step of the turn. `endTurn` always stamps `"turn"`.
+   */
   kind: "turn" | "step"
 }
 
@@ -288,10 +292,15 @@ export function endStep(
   const total = output + reasoning
   if (!step || step.assistantMessageID !== assistantMessageID || total <= 0) return undefined
   const ms = stepSpan(step, endedAt, now)
+  // Judged before this step folds in: the figure is the turn's own measurement
+  // while it spans just this step, and a multi-step fold from the next one on.
+  // (After folding, the fold always carries time, so the check would never see
+  // an empty turn.)
+  const kind = meter.turn.ms > 0 ? "turn" : "step"
   meter.turn.tokens += total
   meter.turn.ms += ms
   const tps = meter.turn.tokens / (meter.turn.ms / 1000)
-  meter.final = { tps, at: now, kind: meter.turn.ms > 0 ? "turn" : "step" }
+  meter.final = { tps, at: now, kind }
   notePeak(meter, tps)
   const outputRatio = calibrate(meter.evidence.output, step.outputChars, output)
   if (outputRatio !== undefined) {

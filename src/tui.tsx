@@ -717,12 +717,14 @@ export default Plugin.define({
         const sessionID = route.sessionID
         const measured = fitted()
         const viewport = (context as { renderer?: { width?: number } }).renderer?.width
+        // No padding on any side: the line spans the full width of the box,
+        // flush left and flush right.
         const width =
-          (measured !== undefined && measured > 0
+          measured !== undefined && measured > 0
             ? measured
             : viewport !== undefined && viewport > 0
               ? viewport
-              : 100) - 4
+              : 100
         try {
           const parts = buildLine(sessionID, width, Date.now())
           held = { sessionID, parts }
@@ -733,8 +735,9 @@ export default Plugin.define({
         }
       })
 
-      // A span takes its colours through `style`; the box reserves the two
-      // columns the host indents its composer by, and two clear rows below.
+      // A span takes its colours through `style`. The box carries no padding
+      // on any side, so the line is full-bleed: flush left, flush right, and
+      // nothing trailing below.
       const spans = (parts: Part[]): JSX.Element =>
         parts.map((part) => (
           <span style={part.bg !== undefined ? { fg: part.fg, bg: part.bg } : { fg: part.fg }}>{part.text}</span>
@@ -745,12 +748,7 @@ export default Plugin.define({
           <box
             flexDirection="column"
             minWidth={0}
-            // The content row plus the bottom padding: the box must never be
-            // shrunk below its drawn height by an overflowing parent column.
-            minHeight={3}
-            paddingLeft={2}
-            paddingRight={2}
-            paddingBottom={2}
+            minHeight={1}
             onSizeChange={function (this: { width: number }) {
               const width = this.width
               // Deferred: the handler runs inside layout, and writing the

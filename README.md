@@ -51,8 +51,8 @@ hot-reload; the per-session speed meters survive a reload (they live on
 `globalThis`).
 
 The line appears at the bottom of the window (the `app` slot) while a
-session is open, with the same two-column indent and breathing room the
-upstream plugin uses.
+session is open. It is full-bleed: no left, right or bottom padding, so it
+runs flush from the left edge to the right edge with nothing trailing below.
 
 ## Why TypeScript, and where the performance went
 

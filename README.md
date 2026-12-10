@@ -13,8 +13,8 @@ It merges two things:
   where tok/s and context pressure are the numbers that matter.
 - **The quota readings geminiStatusline shows** — when the model bills per
   token, the right side swaps speed and cache for session tokens and the
-  plan's remaining 5h / 7d windows, with the 30d standing in once the month
-  runs low.
+  plan's remaining quota, the window closest to running dry drawn in full and
+  the rest reduced to a label.
 
 ```
  Left (gemini's chain):            Right (the metrics):
@@ -25,7 +25,7 @@ The right side has two faces, picked by what the model costs:
 
 ```
  local / free model:  [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost]
- paid model:          [ctx] [⇡ in ⇣ out] [ 5h quota] [ 7d quota] [$cost]
+ paid model:          [ctx] [⇡ in ⇣ out] [ 4h54m/5h ████ 98%] [ 7d 100%] [$cost]
 ```
 
 ## Layout
@@ -34,7 +34,7 @@ The right side has two faces, picked by what the model costs:
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model, folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
 | **Right, local** | running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set |
-| **Right, paid** | context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), two plan quota windows (reset countdown, remaining bar, remaining %), cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
+| **Right, paid** | context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), two plan quota windows — the tightest in full (countdown, bar, share), the other as label + share — cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
 
 The two readings that swing in and out — shells (starting or stopping) and
 speed (its gauge and figures appearing and resting) — sit at the start of the
@@ -50,12 +50,22 @@ are not shown: OpenCode's VCS API exposes the branch and file changes, but
 not upstream tracking — and reading them would mean spawning `git`, which
 this plugin never does.
 
-Two quota windows earn a seat, never three: the 5h and the 7d are the
-everyday pair, and the month is too slow a reading to spend cells on — until
-it is nearly gone, at which point it takes the 7d's seat (under 20% left, one
-window about to run dry outranking the week that contains it). The swap is
-decided per paint from the window readings, so it happens the moment the
-month crosses the line and goes back when the window renews.
+Quota cells follow the binding constraint. Two windows earn a seat, never
+three: the 5h always, because it is the window a session actually hits, plus
+the slow window furthest behind — the month when it has under a fifth left or
+is burning faster than its own clock, the week otherwise. Then the detail
+tiers: the seat closest to running dry is drawn in full (countdown, bar and
+share), while the other is a label and a share, because a window at 100% for
+the next fortnight does not deserve the cells a tight one does. In practice
+that is `⟳ 4h54m/5h ████ 98% [7d 100%]` while nothing is wrong, and the week
+or month upgrades to the full treatment the moment it starts to slip.
+
+"Behind its clock" is the pace reading: each window ships a reset time and the
+windows are 5h, 7d and 30d long, so the share of a period still to run is one
+subtraction. 40% left with 60% of the period to run is healthy; the same 40%
+with 20% to run is not — and a month at 19% left with a day to run stays quiet
+on pace, only surfacing by the hard floor. A calendar month overruns the
+30-day assumption and clamps at "just reset", which never counts as behind.
 
 Threshold colours follow geminiStatusline: the context segment is surface
 below 50%, orange from 50%, red from 80; speed figures are green ≥ 50 tok/s,

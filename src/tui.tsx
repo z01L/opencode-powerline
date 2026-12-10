@@ -7,8 +7,8 @@
  *   Right, local model (rashidrazak's metrics):
  *           [shells] [speed] [context] [cache] [cost]
  *   Right, paid model (geminiStatusline's quota face):
- *           [context] [tokens] [5h] [7d] [cost]
- *           — the 30d window takes the 7d's seat under 20% left
+ *           [context] [tokens] [5h in full] [7d compact] [cost]
+ *           — the month takes the week's seat when it is the one at risk
  *
  * A lean rewrite of the upstream plugin: the estimation maths and the host
  * reads that matter, without the configuration system, palette indirection,
@@ -84,11 +84,13 @@ import {
   shellsLabel,
   tokenTotal,
   remainingShare,
-  shownPlanWindows,
+  periodShare,
+  planSeats,
   truncate,
   latestWindow,
   type ModelRef,
   type PlanWindow,
+  type QuotaDetail,
   type TokenRecord,
   type WindowRow,
 } from "./format.ts"
@@ -217,6 +219,8 @@ interface QuotaMeter {
   accent: string
   /** Share of the window still available, 0–100. */
   remaining: number
+  /** Share of the window's own period still to run, when the reset is known. */
+  period: number | undefined
   resetsAt: number | undefined
 }
 
@@ -229,9 +233,9 @@ interface Level {
   cache?: boolean
   shells?: boolean
   model?: boolean
-  /** The quota █░ bars. */
+  /** The quota █░ bars on the one window drawn in full. */
   quotaBars?: boolean
-  /** The quota reset countdowns. */
+  /** The quota reset countdowns on the one window drawn in full. */
   quotaReset?: boolean
   /** The second quota window, once one segment too many. */
   quotaSecond?: boolean
@@ -941,7 +945,7 @@ export default Plugin.define({
      * The plan's quota windows, in the order geminiStatusline draws them. All
      * three are read; which of them earn a segment is a separate question.
      */
-    const quotaMeters = (limits: UsageLimits | null | undefined): QuotaMeter[] => {
+    const quotaMeters = (limits: UsageLimits | null | undefined, now: number): QuotaMeter[] => {
       const go = limits?.go
       const meters: QuotaMeter[] = []
       const add = (
@@ -952,13 +956,15 @@ export default Plugin.define({
         meter: UsageMeter | undefined,
       ) => {
         if (meter === undefined || typeof meter.percent !== "number") return
+        const resetsAt = typeof meter.resetsAt === "number" ? meter.resetsAt : undefined
         meters.push({
           window,
           label,
           icon,
           accent,
           remaining: remainingShare(meter.percent, meter.limited === true),
-          resetsAt: typeof meter.resetsAt === "number" ? meter.resetsAt : undefined,
+          period: periodShare(window, resetsAt, now),
+          resetsAt,
         })
       }
       add("rolling", "5h", ICON_CLOCK, TN.purple, go?.rolling)
@@ -987,6 +993,7 @@ export default Plugin.define({
         icon: "$",
         accent: TN.green,
         remaining: remainingShare((spent / limit) * 100),
+        period: undefined,
         resetsAt: undefined,
       }
     }
@@ -996,11 +1003,23 @@ export default Plugin.define({
      * countdown over the window's name, a bar of what is *left*, and that
      * share as a percentage. The share remaining picks the shade — red at
      * 15% and under, orange at 40 — and a limited window draws as empty.
+     *
+     * Only the window drawn in full carries the countdown and the bar; a
+     * compact seat is a label and a share, because a healthy window at 100%
+     * does not deserve the cells a tight one does. The compaction flags are
+     * vetoes on the full treatment, not on the seat.
      */
-    const quotaSegment = (meter: QuotaMeter, now: number, level: Level, bg: string): Segment => {
+    const quotaSegment = (
+      meter: QuotaMeter,
+      detail: QuotaDetail,
+      now: number,
+      level: Level,
+      bg: string,
+    ): Segment => {
       const remaining = meter.remaining
+      const full = detail === "full"
       const reset =
-        level.quotaReset !== false && meter.resetsAt !== undefined && meter.resetsAt > now
+        full && level.quotaReset !== false && meter.resetsAt !== undefined && meter.resetsAt > now
           ? countdown(meter.resetsAt - now)
           : undefined
 
@@ -1024,7 +1043,7 @@ export default Plugin.define({
       } else {
         parts.push(p(` ${meter.label}`, fg))
       }
-      if (level.quotaBars !== false) {
+      if (full && level.quotaBars !== false) {
         parts.push(p(" ", fg), ...bar(remaining, 4, accent, TN.comment))
       }
       parts.push(p(` ${Math.round(remaining)}%`, accent))
@@ -1069,20 +1088,21 @@ export default Plugin.define({
       }
 
       const limits = r.quota?.limits
-      const meters = quotaMeters(limits)
+      const meters = quotaMeters(limits, r.now)
       const budget = budgetMeter(limits)
       if (budget !== undefined) meters.push(budget)
 
-      // Two windows at most: the 5h and the 7d, unless the month is nearly
-      // spent and takes the 7d's seat. A narrow pane gives the second one up
-      // before it starts eating the left chain.
-      const windows = level.quotaSecond === false ? 1 : 2
+      // Two seats: the 5h and whichever slow window is furthest behind, the
+      // closer one drawn in full and the other as a label and a share (see
+      // planSeats). A narrow pane gives the second seat up before it starts
+      // eating the left chain.
+      const seats = level.quotaSecond === false ? 1 : 2
       let drawn = 0
-      for (const meter of shownPlanWindows(meters)) {
-        if (meter.window === "budget" && level.budget === false) continue
-        if (meter.window !== "budget" && drawn >= windows) continue
-        if (meter.window !== "budget") drawn++
-        const segment = quotaSegment(meter, r.now, level, next)
+      for (const { entry, detail } of planSeats(meters)) {
+        if (entry.window === "budget" && level.budget === false) continue
+        if (entry.window !== "budget" && drawn >= seats) continue
+        if (entry.window !== "budget") drawn++
+        const segment = quotaSegment(entry, detail, r.now, level, next)
         segments.push(segment)
         next = oppositeDark(segment.bg)
       }

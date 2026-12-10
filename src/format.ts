@@ -98,8 +98,28 @@ export function tokenTotal(tokens?: TokenRecord): number {
 /** A plan's quota window, as the host reports them. */
 export type PlanWindow = "rolling" | "weekly" | "monthly" | "budget"
 
-/** Below this share left, the month takes the week's seat on the line. */
-export const MONTH_ALERT_PERCENT = 20
+/** A slow window under this share left always earns a seat, whatever its pace. */
+export const QUOTA_ALERT_PERCENT = 20
+
+/** Points behind its own clock before a window counts as burning too fast. */
+const PACE_MARGIN = 2
+
+/** Declared window lengths, for the pace reading. A budget has no period. */
+const PLAN_WINDOW_MS: Record<PlanWindow, number> = {
+  rolling: 5 * 3_600_000,
+  weekly: 7 * 86_400_000,
+  monthly: 30 * 86_400_000,
+  budget: 0,
+}
+
+/** How much detail a seat gets: one full segment or a label with a share. */
+export type QuotaDetail = "full" | "compact"
+
+/** One seat on the line: the window and how much of a segment it gets. */
+export interface PlanSeat<Window> {
+  entry: Window
+  detail: QuotaDetail
+}
 
 /** The share of a window still available, from the share spent. */
 export function remainingShare(percent: number, limited?: boolean): number {
@@ -109,30 +129,78 @@ export function remainingShare(percent: number, limited?: boolean): number {
 }
 
 /**
- * Which plan windows earn a segment: two at most.
+ * The share of a window's own period still to run, 0–100, or undefined when
+ * the reset is unknown or the window has no length (a budget).
  *
- * The 5h and the 7d are the everyday pair — the pair geminiStatusline draws.
- * The month is too slow a reading to sit on the line alongside them, but it
- * cannot be ignored either: once it has under a fifth left it takes the 7d's
- * seat, because a window about to run dry outranks the week it contains. A
- * workspace budget is the only window a pay-as-you-go org has, so it always
- * comes along.
+ * This is the clock the spend is measured against: a window at 40% left with
+ * 60% of its period to run is fine, the same 40% with 20% to run is not.
+ * Lengths are the declared ones (5h, 7d, 30d), so a calendar month overruns
+ * the 30-day assumption and clamps at 100 — the "just reset" answer.
  */
-export function shownPlanWindows<Window extends { window: PlanWindow; remaining: number }>(
-  windows: readonly Window[],
-): Window[] {
-  const rolling = windows.find((entry) => entry.window === "rolling")
-  const weekly = windows.find((entry) => entry.window === "weekly")
-  const monthly = windows.find((entry) => entry.window === "monthly")
-  const budget = windows.find((entry) => entry.window === "budget")
+export function periodShare(window: PlanWindow, resetsAt: number | undefined, now: number): number | undefined {
+  const length = PLAN_WINDOW_MS[window]
+  if (!(length > 0) || resetsAt === undefined || !Number.isFinite(resetsAt)) return undefined
+  return Math.max(0, Math.min(100, ((resetsAt - now) / length) * 100))
+}
 
-  const shown: Window[] = []
-  if (rolling !== undefined) shown.push(rolling)
-  if (monthly !== undefined && monthly.remaining < MONTH_ALERT_PERCENT) shown.push(monthly)
-  else if (weekly !== undefined) shown.push(weekly)
-  else if (monthly !== undefined) shown.push(monthly)
-  if (budget !== undefined) shown.push(budget)
-  return shown
+/** How far ahead of its clock a window is; negative means burning too fast. */
+function paceMargin(entry: { remaining: number; period?: number }): number {
+  return entry.remaining - (entry.period ?? 0)
+}
+
+/**
+ * Which plan windows earn a seat, and how much of the line each gets.
+ *
+ * Two seats at most. The 5h always takes one — it is the window a session
+ * actually hits — and the other goes to whichever slow window is furthest
+ * behind, the month when it has under a fifth left or is burning faster than
+ * its own clock, the week otherwise. Falling back to the week keeps the pair
+ * familiar when nothing is wrong; the month only surfaces when it matters.
+ *
+ * Then the cells follow the risk: the seat closest to running dry is drawn in
+ * full (countdown, bar, share) and the other is just a label and a share, so
+ * a healthy window stops costing as much as a constrained one. A budget has
+ * no clock and no partner, so it always sits in full.
+ */
+export function planSeats<Window extends { window: PlanWindow; remaining: number; period?: number }>(
+  windows: readonly Window[],
+): Array<PlanSeat<Window>> {
+  const pick = (name: PlanWindow): Window | undefined =>
+    windows.find((entry) => entry.window === name)
+  const rolling = pick("rolling")
+  const weekly = pick("weekly")
+  const monthly = pick("monthly")
+  const budget = pick("budget")
+
+  const atRisk = (entry: Window): boolean =>
+    entry.remaining < QUOTA_ALERT_PERCENT ||
+    // Already into its own period and further down than the clock: burning
+    // too fast. Not "just reset" (period pinned at 100) and not a rounding
+    // wobble (PACE_MARGIN).
+    (entry.period !== undefined && entry.period < 100 && entry.remaining + PACE_MARGIN < entry.period)
+
+  const seats: Window[] = []
+  if (rolling !== undefined) seats.push(rolling)
+
+  const slow = [weekly, monthly].filter((entry): entry is Window => entry !== undefined)
+  if (slow.length > 0) {
+    const risers = slow.filter(atRisk)
+    const seat =
+      risers.length === 0
+        ? (weekly ?? slow[0]!)
+        : risers.reduce((worst, entry) => (paceMargin(entry) < paceMargin(worst) ? entry : worst))
+    seats.push(seat)
+  }
+  if (budget !== undefined) seats.push(budget)
+
+  let tightest = 0
+  for (let i = 1; i < seats.length; i++) {
+    if (paceMargin(seats[i]!) < paceMargin(seats[tightest]!)) tightest = i
+  }
+  return seats.map((entry, index) => ({
+    entry,
+    detail: index === tightest || entry.window === "budget" ? "full" : "compact",
+  }))
 }
 
 /**

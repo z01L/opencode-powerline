@@ -1221,17 +1221,18 @@ export default Plugin.define({
 
     /**
      * The sub-agents at work: the fleet's count, then one chip per agent — its
-     * elapsed time. The chip's shade carries the liveness: an agent streaming
-     * this instant sits a shade off the segment on bright text, and one parked
-     * in a tool call keeps the segment's own shade and dims its figures. The
-     * shade is the one the segment itself does not use, so the pair reads the
-     * same whichever way the chain's alternation lands.
+     * elapsed time, drawn on the theme's agent purple while it streams and as
+     * dim figures on the segment's own shade while it is parked in a tool
+     * call. The badge is the theme's own "agent" treatment (the left chain's
+     * agent segment is the same purple with dark text), so a lit chip reads as
+     * a live agent rather than as a pressure warning, and the difference
+     * survives a glance at a narrow pane where the two dark shades do not.
      *
      * Past AGENT_SHOWN the count still says how many are running, and the
      * three longest-running — the ones the turn is waiting on — keep their
      * chips.
      */
-    const agentParts = (r: Readings, level: Level, raised: string): Part[] | undefined => {
+    const agentParts = (r: Readings, level: Level): Part[] | undefined => {
       const fleet = r.fleet
       if (level.agents === false || fleet === undefined) return undefined
       const parts: Part[] = [p(ICON_FLEET, TN.purple), p(String(fleet.count), TN.fg)]
@@ -1240,7 +1241,7 @@ export default Plugin.define({
       for (const agent of shown) {
         parts.push(p(" ", TN.comment))
         const time = elapsed(agent.elapsed)
-        parts.push(agent.live ? p(time, TN.fg, raised) : p(time, TN.comment))
+        parts.push(agent.live ? p(time, TN.bg, TN.purple) : p(time, TN.comment))
       }
       const hidden = fleet.count - shown.length
       if (hidden > 0) parts.push(p(`+${hidden}`, TN.comment))
@@ -1256,17 +1257,14 @@ export default Plugin.define({
      * sub-agents spawn and finish, and in a right-anchored chain only the
      * front has the gap to absorb that flux — behind the context window it
      * would shove the tokens, the quota countdowns and the cost sideways on
-     * every spawn. Its shade, and the shade its active chips sit on, are both
-     * picked from the segment that follows it, so the dark alternation holds
-     * whichever readings are present.
+     * every spawn. Its shade is picked from the segment that follows it, so
+     * the dark alternation holds whichever readings are present.
      */
     const rightChain = (r: Readings, level: Level): Segment[] => {
       const segments = r.paid ? paidChain(r, level) : localChain(r, level)
-      if (segments.length === 0) return segments
-      const bg = oppositeDark(segments[0]!.bg)
-      const parts = agentParts(r, level, oppositeDark(bg))
-      if (parts === undefined) return segments
-      return [seg(bg, parts), ...segments]
+      const parts = agentParts(r, level)
+      if (parts === undefined || segments.length === 0) return segments
+      return [seg(oppositeDark(segments[0]!.bg), parts), ...segments]
     }
 
     // ------------------------------------------------------------ the line

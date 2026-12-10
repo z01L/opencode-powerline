@@ -43,7 +43,7 @@ export const ICON_FLEET = "\uf0c0"
  *
  * A part may bring its own `bg`, which the chain renderers leave alone instead
  * of stamping the segment's shade over it — the sub-agent chips use it to sit
- * a shade off the rest of their segment.
+ * on the agent purple while their agent is streaming.
  */
 export interface Part {
   text: string

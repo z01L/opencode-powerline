@@ -90,12 +90,12 @@ glyph, the fleet's count, then one chip per agent carrying its elapsed time:
 [2 41s 60s]   two agents: the first streaming, the second parked in a tool call
 ```
 
-The chip's shade is the liveness reading. An agent streaming this instant sits
-a shade off the segment — the shade the segment itself does not use, so the
-chip reads the same whichever way the chain's alternation lands — on bright
-text; one parked in a tool call keeps the segment's own shade and dims its
-figures. A background answers "is it still working?" faster than a glyph's
-height did, and it costs nothing: no cell is spent on the signal.
+The chip is the liveness reading. An agent streaming this instant carries the
+theme's agent purple with dark text — the same treatment the left chain's agent
+segment gets — and one parked in a tool call drops to dim figures on the
+segment's own shade. A lit badge is unmistakable at a glance; the first cut of
+this sat the active chip one dark shade off the segment instead, which read as
+no difference at all on a narrow pane.
 
 The figure is wall time since the host created the session, held to four cells
 at most — seconds to 999, then minutes, hours, days — so a job ageing never

@@ -32,6 +32,7 @@ export const ICON_PLAN = "\uf0cb"
 export const ICON_MODEL = "✦"
 export const ICON_CTX = "\uf2db"
 export const ICON_CLOCK = "\uf017"
+export const ICON_CAL = "\uf073"
 
 /**
  * One cell of the line: text drawn in `fg`, optionally on a segment `bg`.

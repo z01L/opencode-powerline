@@ -11,10 +11,20 @@ It merges two things:
   presents** — context window, cache, streaming speed, cost, elapsed time,
   uncommitted changes and running shells. Useful when running local models,
   where tok/s and context pressure are the numbers that matter.
+- **The quota readings geminiStatusline shows** — when the model bills per
+  token, the right side swaps speed and cache for session tokens and the
+  plan's remaining 5h / 7d / 30d windows.
 
 ```
  Left (gemini's chain):            Right (the metrics):
  [AGENT] [✦ model] [ folder] [ branch +12 -3]   [shells] [↯ speed] [▐ctx▌] [⧉ cache] [$cost] [ time]
+```
+
+The right side has two faces, picked by what the model costs:
+
+```
+ local / free model:  [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost] [ time]
+ paid model:          [ctx] [⇡ in ⇣ out] [ 5h quota] [ 7d quota] [30d quota] [$cost] [ time]
 ```
 
 ## Layout
@@ -22,13 +32,16 @@ It merges two things:
 | Side | Segments | Source |
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model, folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
-| **Right** | running shells, speed (↯ sliding, μ turn average), context window (bar, %, tokens), cache share, cost, elapsed time | `@rashidrazak/opencode-status-line`'s default segment set |
+| **Right, local** | running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost, elapsed time | `@rashidrazak/opencode-status-line`'s default segment set |
+| **Right, paid** | context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), plan quota windows (5h / 7d / 30d: reset countdown, remaining bar, remaining %), cost, elapsed time | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
 
 The two readings that swing in and out — shells (starting or stopping) and
 speed (its gauge and figures appearing and resting) — sit at the start of the
 right section on purpose. In a right-anchored chain a width change shifts
 only the segments to its left, so pinned to the front their flux is absorbed
-by the empty gap and the stable segments never move.
+by the empty gap and the stable segments never move. The paid chain follows
+the same rule: the context and token figures take the front seats, the quota
+countdowns follow, and cost and elapsed time hold the tail.
 
 The uncommitted-change counts live in the left git segment (gemini's
 placement), so the right side carries the metrics only. Ahead/behind counts
@@ -38,7 +51,22 @@ this plugin never does.
 
 Threshold colours follow geminiStatusline: the context segment is surface
 below 50%, orange from 50%, red from 80; speed figures are green ≥ 50 tok/s,
-yellow ≥ 20, red below.
+yellow ≥ 20, red below. The quota segments use gemini's bands on what is
+*left*, not what is spent: red at 15% and under, orange at 40 and under, and
+otherwise the window's accent (purple 5h, cyan 7d, yellow 30d) with a
+coloured bar. A window the plan has marked limited draws empty and red.
+
+### Paid or local?
+
+The switch is the catalogue price. A model the host lists with a per-token
+cost (or a session that has already spent money against one) is paid and gets
+the quota face; anything else — a local runtime, a free tier, a flat-rate
+plan — keeps the speed and cache readings. Provider IDs that name a local
+runtime (`ollama`, `omlx`, `lmstudio`, `llamacpp`, `vllm`, `mlx`, …) are
+never treated as paid. The quota read itself is cached for a minute and
+re-asked after each turn, so it never sits on the paint path; a host without
+the quota surface, or a workspace with no plan, simply shows no quota
+segments.
 
 ## Install
 
@@ -74,8 +102,9 @@ where they are real:
   hold modes and resume seeding are gone; only the readings the line shows
   remain.
 - **One computation per paint.** Session record, context window, branch,
-  diff, shells and speed readings are read once; every compaction level for
-  a narrow pane re-renders from those readings instead of re-reading.
+  diff, shells, quota and speed readings are read once; every compaction
+  level for a narrow pane re-renders from those readings instead of
+  re-reading.
 - **Heavy scans stay off the paint path.** The model catalogue (thousands of
   entries) is resolved once per model and cached, invalidated by the host's
   own `model.updated`/`provider.updated` events; the context window scans the
@@ -92,6 +121,9 @@ where they are real:
 - **No `git` subprocess.** Branch and change counts come from OpenCode's
   cached VCS registry (`location.vcs.info`, `client.vcs.status`), refreshed
   on a 5 s interval and re-asked after each turn.
+- **Quota off the paint path.** The plan's windows are read through the
+  client's quota surface at most once a minute — and again after each turn —
+  so streaming never waits on it.
 
 The speed estimation keeps the parts that make the figures honest: streamed
 characters bucketed per 100 ms, separate calibrated chars-per-token ratios
@@ -116,10 +148,10 @@ the μ average.
 
 | File | Role |
 |------|------|
-| `src/tui.tsx` | Plugin entry: event wiring, host reads, segments, compaction, slot |
+| `src/tui.tsx` | Plugin entry: event wiring, host reads, segments, quota, compaction, slot |
 | `src/meter.ts` | The lean speed meter (sliding, cumulative, calibration) |
 | `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars |
-| `src/format.ts` | Token counts, money, duration, truncation |
+| `src/format.ts` | Token counts, money, duration, quota countdown, truncation |
 
 ## Credits
 

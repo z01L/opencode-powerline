@@ -25,6 +25,32 @@ export function duration(ms: number): string {
   return `${hours}h${String(minutes % 60).padStart(2, "0")}m`
 }
 
+/** `4h`, `4.9h`, `3.3d` — one decimal past the unit, as geminiStatusline draws it. */
+function tenths(value: number, unit: string): string {
+  if (value % 10 === 0) return `${value / 10}${unit}`
+  return `${Math.floor(value / 10)}.${value % 10}${unit}`
+}
+
+/**
+ * `45s`, `12m`, `4.9h`, `3.3d` — geminiStatusline's countdown: how long a
+ * quota window has left. Coarser than `duration` on purpose, so a countdown
+ * holds its width instead of reflowing the chain every repaint.
+ */
+export function countdown(ms: number): string {
+  const seconds = ms / 1_000
+  if (!(seconds > 0)) return "0m"
+  if (seconds < 60) return `${Math.max(1, Math.round(seconds))}s`
+  if (seconds < 3_600) {
+    const minutes = Math.round(seconds / 60)
+    return minutes >= 60 ? "1h" : `${minutes}m`
+  }
+  if (seconds < 86_400) {
+    const hours = Math.round((seconds / 3_600) * 10)
+    return hours >= 240 ? "1d" : tenths(hours, "h")
+  }
+  return tenths(Math.round((seconds / 86_400) * 10), "d")
+}
+
 /** The shape of a session message's token record, read defensively. */
 export interface TokenRecord {
   input?: number
@@ -67,6 +93,16 @@ export function cacheShare(tokens?: TokenRecord): number | undefined {
   const used = contextUsed(tokens)
   if (used <= 0) return undefined
   return (tokens?.cache?.read ?? 0) / used
+}
+
+/**
+ * The tokens a paid model billed for the session: what went in, what came
+ * out, and what was reasoned. Cache traffic is left out — it is priced
+ * separately and the cache segment already owns it.
+ */
+export function tokenTotal(tokens?: TokenRecord): number {
+  if (!tokens) return 0
+  return (tokens.input ?? 0) + (tokens.output ?? 0) + (tokens.reasoning ?? 0)
 }
 
 /**

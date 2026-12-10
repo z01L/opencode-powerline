@@ -37,6 +37,7 @@ import {
   ICON_MODEL,
   ICON_CTX,
   ICON_CLOCK,
+  ICON_CAL,
   seg,
   p,
   bar,
@@ -73,9 +74,11 @@ import {
   compact,
   money,
   duration,
+  countdown,
   contextUsed,
   cacheShare,
   shellsLabel,
+  tokenTotal,
   truncate,
   latestWindow,
   type ModelRef,
@@ -91,6 +94,13 @@ const HEARTBEAT_MS = 1_000
 
 /** The uncommitted-change reading is cached this long, and re-asked after a turn. */
 const DIFF_REFRESH_MS = 5_000
+
+/**
+ * The plan's quota is cached this long, and re-asked after a turn. The read
+ * crosses the client and may reach the provider, so it keeps well away from
+ * the paint path.
+ */
+const QUOTA_REFRESH_MS = 60_000
 
 /**
  * The per-session meters live on `globalThis`, not in `setup`: OpenCode
@@ -124,6 +134,7 @@ interface Event {
 /** What the session record carries, read defensively. */
 interface SessionUsage {
   cost?: number
+  tokens?: TokenRecord
   model?: { id?: string; providerID?: string }
   time?: { created?: number }
   location?: SessionLocation
@@ -146,12 +157,63 @@ interface DiffReading {
   at: number
 }
 
-/** A model catalogue entry: display name and declared context window, read defensively. */
+/** One price tier of a catalogue model, read defensively (the host may send either shape). */
+interface ModelPrice {
+  input?: number
+  output?: number
+  cache?: { read?: number; write?: number }
+  cache_read?: number
+  cache_write?: number
+}
+
+/** A model catalogue entry: display name, declared context window and price, read defensively. */
 interface CatalogEntry {
   id?: string
   providerID?: string
   name?: string
   limit?: { context?: number }
+  cost?: ModelPrice | ModelPrice[]
+}
+
+/** One quota window as the host reports it: what is spent, and when it renews. */
+interface UsageMeter {
+  percent?: number
+  limited?: boolean
+  resetsAt?: number
+}
+
+/** A pay-as-you-go budget on the workspace. */
+interface UsageBudget {
+  id?: string
+  limit?: number
+  spent?: number
+  picked?: boolean
+  resetsAt?: number
+}
+
+/** The workspace's plan quota, as the host reports it. */
+interface UsageLimits {
+  go?: { rolling?: UsageMeter; weekly?: UsageMeter; monthly?: UsageMeter }
+  budgets?: UsageBudget[]
+}
+
+interface QuotaReading {
+  limits: UsageLimits | null
+  at: number
+}
+
+/** One quota segment's content, before a shade is picked for it. */
+interface QuotaMeter {
+  /** The window's name, drawn after the reset countdown. */
+  label: string
+  icon: string
+  accent: string
+  /** The monthly window and the budget: the first quota readings to go. */
+  secondary: boolean
+  /** Share of the window already spent. */
+  percent: number
+  limited: boolean
+  resetsAt: number | undefined
 }
 
 /** One compaction level: what a narrower pane gives up, in order. */
@@ -164,6 +226,12 @@ interface Level {
   cache?: boolean
   shells?: boolean
   model?: boolean
+  /** The quota █░ bars. */
+  quotaBars?: boolean
+  /** The quota reset countdowns. */
+  quotaReset?: boolean
+  /** The monthly window and the workspace budget. */
+  quotaSecondary?: boolean
 }
 
 /**
@@ -174,10 +242,31 @@ interface Level {
  */
 const LEVELS: Level[] = [
   {},
-  { gauge: false },
-  { gauge: false, tokens: false },
-  { gauge: false, tokens: false, compactLeft: true, cost: false, time: false },
+  { quotaBars: false },
+  { quotaBars: false, quotaSecondary: false },
+  { quotaBars: false, quotaSecondary: false, gauge: false },
+  { quotaBars: false, quotaSecondary: false, gauge: false, tokens: false },
   {
+    quotaBars: false,
+    quotaSecondary: false,
+    gauge: false,
+    tokens: false,
+    quotaReset: false,
+  },
+  {
+    quotaBars: false,
+    quotaSecondary: false,
+    quotaReset: false,
+    gauge: false,
+    tokens: false,
+    compactLeft: true,
+    cost: false,
+    time: false,
+  },
+  {
+    quotaBars: false,
+    quotaSecondary: false,
+    quotaReset: false,
     gauge: false,
     tokens: false,
     compactLeft: true,
@@ -187,6 +276,9 @@ const LEVELS: Level[] = [
     shells: false,
   },
   {
+    quotaBars: false,
+    quotaSecondary: false,
+    quotaReset: false,
     gauge: false,
     tokens: false,
     compactLeft: true,
@@ -212,6 +304,11 @@ interface Readings {
   live: number | undefined
   cum: number | undefined
   now: number
+  /** The model bills per token: the right chain reads quota, not speed. */
+  paid: boolean
+  /** The session's cumulative tokens — what a paid model has billed. */
+  tokens: TokenRecord | undefined
+  quota: QuotaReading | undefined
 }
 
 export default Plugin.define({
@@ -278,10 +375,14 @@ export default Plugin.define({
       const sessionID = sessionOf(event)
       if (!sessionID) return
       endTurn(meterOf(sessionID), Date.now())
-      // The turn just wrote to the working tree: mark the diff reading stale
-      // so the next paint re-asks rather than waiting out the interval.
-      const reading = diffs.get(diffKey(sessionLocation(sessionID)))
+      // The turn just wrote to the working tree and spent against the plan:
+      // mark both readings stale so the next paint re-asks rather than
+      // waiting out their intervals.
+      const location = sessionLocation(sessionID)
+      const reading = diffs.get(diffKey(location))
       if (reading) reading.at = 0
+      const quota = quotas.get(diffKey(location))
+      if (quota) quota.at = 0
       bump()
     }
 
@@ -358,6 +459,11 @@ export default Plugin.define({
       }),
       on("provider.updated", () => {
         modelCache.clear()
+        bump()
+      }),
+      // A credential or plan change can move the quota windows: re-read.
+      on("credential.updated", () => {
+        quotas.clear()
         bump()
       }),
     ]
@@ -442,6 +548,100 @@ export default Plugin.define({
       } catch {
         return 0
       }
+    }
+
+    /** Provider IDs that name a runtime serving models from this machine. */
+    const LOCAL_PROVIDERS = /^(ollama|omlx|lm-?studio|llama[-.]?cpp|llamafile|vllm|mlx|localai|kobold(cpp)?|tabby|jan)$/i
+
+    /**
+     * Whether the model bills per token — the switch between the two right
+     * chains. Money already spent on the session is proof; otherwise the
+     * catalogue's price is the signal. A local runtime declares no price
+     * (and is named as one), so a served-here model answers no and keeps the
+     * speed and cache readings, where a paid one answers yes and reads quota.
+     */
+    const billsPerToken = (
+      model: ModelRef | undefined,
+      info: CatalogEntry | undefined,
+      session: SessionUsage | undefined,
+    ): boolean => {
+      if (typeof session?.cost === "number" && session.cost > 0) return true
+      const providerID = model?.providerID
+      if (typeof providerID !== "string" || LOCAL_PROVIDERS.test(providerID)) return false
+      const cost = info?.cost
+      const tiers = Array.isArray(cost) ? cost : cost !== undefined ? [cost] : []
+      for (const tier of tiers) {
+        if (typeof tier !== "object" || tier === null) continue
+        if ((tier.input ?? 0) > 0 || (tier.output ?? 0) > 0) return true
+        if ((tier.cache_read ?? 0) > 0 || (tier.cache_write ?? 0) > 0) return true
+        if ((tier.cache?.read ?? 0) > 0 || (tier.cache?.write ?? 0) > 0) return true
+      }
+      return false
+    }
+
+    // ------------------------------------------------------------ plan quota
+
+    const quotas = new Map<string, QuotaReading>()
+    const quotaFetching = new Set<string>()
+
+    /**
+     * The host's quota surface, if this build has one. The read moved under
+     * `experimental` at some point, so both spellings are tried; a host
+     * without either answers undefined and the quota segments stay off.
+     */
+    const usageLimits = (): ((input?: { location?: { directory?: string } }) => Promise<unknown>) | undefined => {
+      try {
+        const client = context.client as unknown as {
+          experimental?: { usage?: { limits?: (input?: { location?: { directory?: string } }) => Promise<unknown> } }
+          usage?: { limits?: (input?: { location?: { directory?: string } }) => Promise<unknown> }
+        }
+        const experimental = client.experimental?.usage
+        if (experimental !== undefined && typeof experimental.limits === "function") {
+          // Called through the owner: the client's methods may rely on `this`.
+          return (input) => experimental.limits!(input)
+        }
+        const usage = client.usage
+        if (usage !== undefined && typeof usage.limits === "function") {
+          return (input) => usage.limits!(input)
+        }
+      } catch {
+        // A host without the usage surface: the quota segments stay off.
+      }
+      return undefined
+    }
+
+    const refreshQuota = (key: string, location: SessionLocation) => {
+      if (quotaFetching.has(key)) return
+      const limits = usageLimits()
+      if (limits === undefined) {
+        quotas.set(key, { limits: null, at: Date.now() })
+        return
+      }
+      quotaFetching.add(key)
+      try {
+        void Promise.resolve(limits(location.directory ? { location: { directory: location.directory } } : undefined))
+          .then(
+            (result) => {
+              const data = (result as { data?: UsageLimits | null } | undefined)?.data
+              quotas.set(key, { limits: data ?? null, at: Date.now() })
+            },
+            () => quotas.set(key, { limits: null, at: Date.now() }),
+          )
+          .finally(() => {
+            quotaFetching.delete(key)
+            bump()
+          })
+      } catch {
+        quotaFetching.delete(key)
+        quotas.set(key, { limits: null, at: Date.now() })
+      }
+    }
+
+    const quotaReadingFor = (location: SessionLocation, now: number): QuotaReading | undefined => {
+      const key = diffKey(location)
+      const reading = quotas.get(key)
+      if (reading === undefined || now - reading.at >= QUOTA_REFRESH_MS) refreshQuota(key, location)
+      return reading
     }
 
     // ------------------------------------------------------- uncommitted changes
@@ -575,17 +775,47 @@ export default Plugin.define({
     }
 
     /**
-     * The right chain — the metrics @rashidrazak/opencode-status-line
-     * presents: shells, speed, context, cache, cost, time. The two readings
-     * that swing in and out — shells (a shell starting or stopping) and speed
-     * (its gauge and figures appearing and resting) — take the front seats,
-     * so in a right-anchored chain there is nothing left of them to shift:
-     * the empty gap absorbs their flux and the stable segments hold still.
-     * The context segment wears gemini's pressure shades (surface below 50%,
-     * orange from 50, red from 80); the dark segments alternate so no two
+     * The context window: gemini's pressure shades (surface below 50%
+     * orange from 50, red from 80), the share used, and — space willing —
+     * the token count itself.
+     */
+    const contextSegment = (r: Readings, level: Level): Segment => {
+      const used = contextUsed(r.window.tokens)
+      const limit = r.limit
+      let bg: string = TN.surface
+      let fg: string = TN.cyan
+      let pct: number | undefined
+      if (limit !== undefined && limit > 0) {
+        pct = (used / limit) * 100
+        if (pct >= 80) {
+          bg = TN.red
+          fg = TN.fg
+        } else if (pct >= 50) {
+          bg = TN.orange
+          fg = TN.bg
+        }
+      }
+      const parts: Part[] = [p(ICON_CTX, fg)]
+      if (pct === undefined) {
+        parts.push(p(` ${compact(used)}`, TN.comment))
+      } else {
+        parts.push(p(` ${Math.round(pct)}%`, fg))
+        if (level.tokens !== false) parts.push(p(` — ${compact(used)}`, fg))
+      }
+      return seg(bg, parts)
+    }
+
+    /**
+     * The right chain for a model served from this machine — the metrics
+     * @rashidrazak/opencode-status-line presents: shells, speed, context,
+     * cache, cost, time. The two readings that swing in and out — shells (a
+     * shell starting or stopping) and speed (its gauge and figures appearing
+     * and resting) — take the front seats, so in a right-anchored chain there
+     * is nothing left of them to shift: the empty gap absorbs their flux and
+     * the stable segments hold still. The dark segments alternate so no two
      * neighbours repeat a shade.
      */
-    const rightChain = (r: Readings, level: Level): Segment[] => {
+    const localChain = (r: Readings, level: Level): Segment[] => {
       const segments: Segment[] = []
 
       // Shells first — it swings in and out as shells start and stop, so it
@@ -624,31 +854,7 @@ export default Plugin.define({
         // Nothing measured yet: the segment stays off until the first stream.
       }
 
-      {
-        const used = contextUsed(r.window.tokens)
-        const limit = r.limit
-        let bg: string = TN.surface
-        let fg: string = TN.cyan
-        let pct: number | undefined
-        if (limit !== undefined && limit > 0) {
-          pct = (used / limit) * 100
-          if (pct >= 80) {
-            bg = TN.red
-            fg = TN.fg
-          } else if (pct >= 50) {
-            bg = TN.orange
-            fg = TN.bg
-          }
-        }
-        const parts: Part[] = [p(ICON_CTX, fg)]
-        if (pct === undefined) {
-          parts.push(p(` ${compact(used)}`, TN.comment))
-        } else {
-          parts.push(p(` ${Math.round(pct)}%`, fg))
-          if (level.tokens !== false) parts.push(p(` — ${compact(used)}`, fg))
-        }
-        segments.push(seg(bg, parts))
-      }
+      segments.push(contextSegment(r, level))
 
       // Alternate beneath the context segment so no two neighbours repeat a
       // shade.
@@ -682,6 +888,174 @@ export default Plugin.define({
       return segments
     }
 
+    /** The plan's quota windows, in the order geminiStatusline draws them. */
+    const quotaMeters = (limits: UsageLimits | null | undefined): QuotaMeter[] => {
+      const go = limits?.go
+      const meters: QuotaMeter[] = []
+      const add = (
+        label: string,
+        icon: string,
+        accent: string,
+        secondary: boolean,
+        meter: UsageMeter | undefined,
+      ) => {
+        if (meter === undefined || typeof meter.percent !== "number" || !Number.isFinite(meter.percent)) return
+        meters.push({
+          label,
+          icon,
+          accent,
+          secondary,
+          percent: meter.percent,
+          limited: meter.limited === true,
+          resetsAt: typeof meter.resetsAt === "number" ? meter.resetsAt : undefined,
+        })
+      }
+      add("5h", ICON_CLOCK, TN.purple, false, go?.rolling)
+      add("7d", ICON_CAL, TN.cyan, false, go?.weekly)
+      add("30d", ICON_CAL, TN.yellow, true, go?.monthly)
+      return meters
+    }
+
+    /**
+     * A pay-as-you-go budget, for workspaces that fund tokens that way
+     * instead of by plan window: `$spent/$limit` and the share left. Only
+     * read when the plan has no windows of its own, so one meter never
+     * speaks for two.
+     */
+    const budgetMeter = (limits: UsageLimits | null | undefined): QuotaMeter | undefined => {
+      if (limits?.go !== undefined) return undefined
+      const budgets = limits?.budgets ?? []
+      const budget = budgets.find((entry) => entry.picked === true) ?? budgets[0]
+      if (budget === undefined) return undefined
+      const limit = typeof budget.limit === "number" ? budget.limit : 0
+      if (!(limit > 0)) return undefined
+      const spent = typeof budget.spent === "number" ? Math.max(0, budget.spent) : 0
+      return {
+        label: `${spent.toFixed(2)}/${limit.toFixed(2)}`,
+        icon: "$",
+        accent: TN.green,
+        secondary: true,
+        percent: (spent / limit) * 100,
+        limited: spent >= limit,
+        resetsAt: undefined,
+      }
+    }
+
+    /**
+     * One quota window, geminiStatusline's shape: the icon, the reset
+     * countdown over the window's name, a bar of what is *left*, and that
+     * share as a percentage. The share remaining picks the shade — red at
+     * 15% and under, orange at 40 — and a limited window draws as empty.
+     */
+    const quotaSegment = (meter: QuotaMeter, now: number, level: Level, bg: string): Segment => {
+      const remaining = meter.limited
+        ? 0
+        : Math.max(0, Math.min(100, 100 - meter.percent))
+      const reset =
+        level.quotaReset !== false && meter.resetsAt !== undefined && meter.resetsAt > now
+          ? countdown(meter.resetsAt - now)
+          : undefined
+
+      let shade: string = bg
+      let fg: string = TN.fg
+      let accent = meter.accent
+      if (remaining <= 15) {
+        shade = TN.red
+        fg = TN.fg
+        accent = TN.fg
+      } else if (remaining <= 40) {
+        shade = TN.orange
+        fg = TN.bg
+        accent = TN.bg
+      }
+      const dim = shade === bg ? TN.comment : fg
+
+      const parts: Part[] = [p(meter.icon, accent)]
+      if (reset !== undefined) {
+        parts.push(p(` ${reset}`, fg), p(`/${meter.label}`, dim))
+      } else {
+        parts.push(p(` ${meter.label}`, fg))
+      }
+      if (level.quotaBars !== false) {
+        parts.push(p(" ", fg), ...bar(remaining, 4, accent, TN.comment))
+      }
+      parts.push(p(` ${Math.round(remaining)}%`, accent))
+      return seg(shade, parts)
+    }
+
+    /**
+     * The right chain for a model that bills per token: the context window,
+     * what the session has spent, and the plan's remaining quota with its
+     * reset countdowns — geminiStatusline's right side, for OpenCode. Cost
+     * and elapsed time keep the tail, where the figures in flux cannot shift
+     * them, and the gap absorbs the rest.
+     */
+    const paidChain = (r: Readings, level: Level): Segment[] => {
+      const segments: Segment[] = [contextSegment(r, level)]
+      let next = oppositeDark(segments[0]!.bg)
+
+      const add = (parts: Part[]) => {
+        segments.push(seg(next, parts))
+        next = oppositeDark(next)
+      }
+
+      // What the session has billed: prompt in, generation and reasoning out.
+      // Cache traffic is priced apart, and the context segment already
+      // carries the window itself.
+      {
+        const tokens = r.tokens
+        const input = tokens?.input ?? 0
+        const output = (tokens?.output ?? 0) + (tokens?.reasoning ?? 0)
+        if (input > 0 || output > 0) {
+          if (level.tokens === false) {
+            add([p("Σ ", TN.comment), p(compact(tokenTotal(tokens)), TN.fg)])
+          } else {
+            add([
+              p("⇡ ", TN.comment),
+              p(compact(input), TN.cyan),
+              p(" ⇣ ", TN.comment),
+              p(compact(output), TN.orange),
+            ])
+          }
+        }
+      }
+
+      const limits = r.quota?.limits
+      const meters = quotaMeters(limits)
+      const budget = budgetMeter(limits)
+      if (budget !== undefined) meters.push(budget)
+      for (const meter of meters) {
+        if (meter.secondary && level.quotaSecondary === false) continue
+        const segment = quotaSegment(meter, r.now, level, next)
+        segments.push(segment)
+        next = oppositeDark(segment.bg)
+      }
+
+      if (level.cost !== false) {
+        const cost = r.session?.cost
+        if (typeof cost === "number" && cost > 0) {
+          add([p(money(cost), TN.green)])
+        }
+      }
+
+      if (level.time !== false) {
+        const created = r.session?.time?.created
+        if (typeof created === "number" && created > 0) {
+          add([p(ICON_CLOCK, TN.cyan), p(` ${duration(r.now - created)}`, TN.fg)])
+        }
+      }
+
+      return segments
+    }
+
+    /**
+     * The right chain, by what the model costs: a paid model answers with
+     * spend and quota, a local one with the speed and cache readings that
+     * matter when nothing is metered.
+     */
+    const rightChain = (r: Readings, level: Level): Segment[] =>
+      r.paid ? paidChain(r, level) : localChain(r, level)
+
     // ------------------------------------------------------------ the line
 
     const joinChains = (left: Segment[], right: Segment[], gap: number): Part[] => {
@@ -713,6 +1087,9 @@ export default Plugin.define({
         live,
         cum: meter !== undefined ? cumulativeRate(meter) : undefined,
         now,
+        paid: billsPerToken(modelRef, info, session),
+        tokens: session?.tokens,
+        quota: quotaReadingFor(location, now),
       }
 
       for (const level of LEVELS) {

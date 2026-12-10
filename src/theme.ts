@@ -36,23 +36,14 @@ export const ICON_CAL = "\uf073"
 /** The fleet of sub-agents — a group, so it never reads as the agent on the left. */
 export const ICON_FLEET = "\uf0c0"
 
-/** Workload blocks, shortest to tallest. */
-const WORK_BLOCKS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"] as const
-
 /**
- * One cell of workload: the block whose height is `share` (0–1) of the fleet's
- * total work. A block rather than a bar of cells so four sub-agents cost four
- * cells instead of twelve, and the shape of the fleet reads before the digits.
- */
-export function workBlock(share: number): string {
-  const clamped = Number.isFinite(share) ? Math.max(0, Math.min(1, share)) : 0
-  return WORK_BLOCKS[Math.round(clamped * (WORK_BLOCKS.length - 1))]!
-}
-
-/**
- * One cell of the line: text drawn in `fg`, optionally on a segment `bg`.
- * An arrow carries the background of the segment it enters and the glyph
- * colour of the segment it leaves.
+ * One cell of the line: text drawn in `fg`, optionally on a segment `bg`. An
+ * arrow carries the background of the segment it enters and the glyph colour
+ * of the segment it leaves.
+ *
+ * A part may bring its own `bg`, which the chain renderers leave alone instead
+ * of stamping the segment's shade over it — the sub-agent chips use it to sit
+ * a shade off the rest of their segment.
  */
 export interface Part {
   text: string
@@ -70,8 +61,8 @@ export function seg(bg: string, parts: Part[]): Segment {
   return { bg, parts }
 }
 
-export function p(text: string, fg: string): Part {
-  return { text, fg }
+export function p(text: string, fg: string, bg?: string): Part {
+  return bg === undefined ? { text, fg } : { text, fg, bg }
 }
 
 /** Cells a segment occupies: its parts plus the one-space padding each side. */
@@ -101,7 +92,7 @@ export function renderLeftChain(segments: Segment[]): Part[] {
     const s = segments[i]!
     const padFg = s.parts[0]?.fg ?? TN.fg
     out.push({ text: " ", fg: padFg, bg: s.bg })
-    for (const part of s.parts) out.push({ ...part, bg: s.bg })
+    for (const part of s.parts) out.push({ ...part, bg: part.bg ?? s.bg })
     out.push({ text: " ", fg: padFg, bg: s.bg })
     if (i < last) {
       out.push({ text: PL_RIGHT, fg: s.bg, bg: segments[i + 1]!.bg })
@@ -126,7 +117,7 @@ export function renderRightChain(segments: Segment[]): Part[] {
     else out.push({ text: PL_LEFT, fg: s.bg, bg: segments[i - 1]!.bg })
     const padFg = s.parts[0]?.fg ?? TN.fg
     out.push({ text: " ", fg: padFg, bg: s.bg })
-    for (const part of s.parts) out.push({ ...part, bg: s.bg })
+    for (const part of s.parts) out.push({ ...part, bg: part.bg ?? s.bg })
     out.push({ text: " ", fg: padFg, bg: s.bg })
   }
   return out

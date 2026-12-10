@@ -46,7 +46,6 @@ import {
   seg,
   p,
   bar,
-  workBlock,
   oppositeDark,
   partsEqual,
   renderLeftChain,
@@ -219,10 +218,8 @@ interface QuotaReading {
   at: number
 }
 
-/** One running sub-agent: how much of the fleet's work it carries, and for how long. */
+/** One running sub-agent: how long it has been at it, and whether it is streaming. */
 interface AgentReading {
-  /** Its share of the fleet's total work, 0–1 — one block glyph's height. */
-  share: number
   /** Wall time since the host created its session. */
   elapsed: number
   /** Streaming this instant, rather than parked in a tool call. */
@@ -642,16 +639,15 @@ export default Plugin.define({
      * The sub-agents at work: every descendant session the host reports
      * running, in spawn order.
      *
-     * Nothing here touches the transcript. A child's record carries the token
-     * totals — the work reading — its spawn time, and the same `parentID` the
-     * session list is built from; the speed meters are the ones this plugin
-     * has been filling all along, because a child's deltas arrive with the
-     * child's own session id.
+     * Nothing here touches the transcript. A child's record carries its spawn
+     * time and the same `parentID` the session list is built from, and the
+     * speed meters are the ones this plugin has been filling all along —
+     * a child's deltas arrive with the child's own session id.
      */
     const fleetOf = (sessionID: string, now: number): FleetReading | undefined => {
       const ids = descendants(context.data.session.list() as SessionRow[] | undefined, sessionID)
       if (ids.length === 0) return undefined
-      const running: Array<{ started: number; work: number; live: boolean }> = []
+      const running: Array<{ started: number; live: boolean }> = []
       for (const id of ids) {
         const info = sessionUsage(id)
         const meter = meters.get(id)
@@ -659,20 +655,14 @@ export default Plugin.define({
         if (!agentRunning(id, meter, live, now)) continue
         running.push({
           started: typeof info?.time?.created === "number" ? info.time.created : now,
-          // Prompt and cache traffic count: an agent that read forty files and
-          // wrote a summary did the work, and generation alone would hide it.
-          work: contextUsed(info?.tokens),
           live,
         })
       }
       if (running.length === 0) return undefined
-      let total = 0
-      for (const agent of running) total += agent.work
       running.sort((a, b) => a.started - b.started)
       return {
         count: running.length,
         agents: running.map((agent) => ({
-          share: total > 0 ? agent.work / total : 0,
           elapsed: Math.max(0, now - agent.started),
           live: agent.live,
         })),
@@ -1230,27 +1220,27 @@ export default Plugin.define({
     }
 
     /**
-     * The sub-agents at work: the fleet's count, then one cell per agent — the
-     * block is its share of the fleet's work, the figure how long it has been
-     * at it. The glyphs read as a shape before the digits do, so `█ ▃ ▂` says
-     * the first agent is carrying the turn without any arithmetic, and the
-     * elapsed figure says whether that is fast (`41s`) or a grind (`19m`).
+     * The sub-agents at work: the fleet's count, then one chip per agent — its
+     * elapsed time. The chip's shade carries the liveness: an agent streaming
+     * this instant sits a shade off the segment on bright text, and one parked
+     * in a tool call keeps the segment's own shade and dims its figures. The
+     * shade is the one the segment itself does not use, so the pair reads the
+     * same whichever way the chain's alternation lands.
      *
      * Past AGENT_SHOWN the count still says how many are running, and the
      * three longest-running — the ones the turn is waiting on — keep their
-     * cells. A glyph is dim while its agent is parked in a tool call and lit
-     * while it streams, so liveness costs no cells at all.
+     * chips.
      */
-    const agentParts = (r: Readings, level: Level): Part[] | undefined => {
+    const agentParts = (r: Readings, level: Level, raised: string): Part[] | undefined => {
       const fleet = r.fleet
       if (level.agents === false || fleet === undefined) return undefined
       const parts: Part[] = [p(ICON_FLEET, TN.purple), p(String(fleet.count), TN.fg)]
+      if (level.agentTimes === false) return parts
       const shown = fleet.agents.slice(0, AGENT_SHOWN)
-      for (let i = 0; i < shown.length; i++) {
-        const agent = shown[i]!
-        parts.push(p(i === 0 ? " " : "·", TN.comment))
-        parts.push(p(workBlock(agent.share), agent.live ? TN.fg : TN.comment))
-        if (level.agentTimes !== false) parts.push(p(elapsed(agent.elapsed), TN.comment))
+      for (const agent of shown) {
+        parts.push(p(" ", TN.comment))
+        const time = elapsed(agent.elapsed)
+        parts.push(agent.live ? p(time, TN.fg, raised) : p(time, TN.comment))
       }
       const hidden = fleet.count - shown.length
       if (hidden > 0) parts.push(p(`+${hidden}`, TN.comment))
@@ -1266,14 +1256,17 @@ export default Plugin.define({
      * sub-agents spawn and finish, and in a right-anchored chain only the
      * front has the gap to absorb that flux — behind the context window it
      * would shove the tokens, the quota countdowns and the cost sideways on
-     * every spawn. Its shade is picked from the segment that follows it, so
-     * the dark alternation holds whichever readings are present.
+     * every spawn. Its shade, and the shade its active chips sit on, are both
+     * picked from the segment that follows it, so the dark alternation holds
+     * whichever readings are present.
      */
     const rightChain = (r: Readings, level: Level): Segment[] => {
       const segments = r.paid ? paidChain(r, level) : localChain(r, level)
-      const parts = agentParts(r, level)
-      if (parts === undefined || segments.length === 0) return segments
-      return [seg(oppositeDark(segments[0]!.bg), parts), ...segments]
+      if (segments.length === 0) return segments
+      const bg = oppositeDark(segments[0]!.bg)
+      const parts = agentParts(r, level, oppositeDark(bg))
+      if (parts === undefined) return segments
+      return [seg(bg, parts), ...segments]
     }
 
     // ------------------------------------------------------------ the line

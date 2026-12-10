@@ -84,44 +84,46 @@ would flicker between layouts.
 ### Sub-agents
 
 Running sub-agents get one segment at the front of the right chain — a users
-glyph, the fleet's count, then one cell per agent:
+glyph, the fleet's count, then one chip per agent carrying its elapsed time:
 
 ```
-[2 █1m·▂12s]   two agents: the first carrying the work, the second a sliver
+[2 41s 60s]   two agents: the first streaming, the second parked in a tool call
 ```
 
-The block is that agent's share of the fleet's total token traffic, drawn on a
-one-cell `▁▂▃▄▅▆▇█` ramp, and the figure is how long it has been at it. So
-`█41s` is one agent doing most of the work quickly, while `▂19m` beside it is
-the one worth looking at — a small share after a long time — and a dimmed `▆`
-means the agent is parked in a tool call rather than streaming. Liveness costs
-no cells; the colour carries it.
+The chip's shade is the liveness reading. An agent streaming this instant sits
+a shade off the segment — the shade the segment itself does not use, so the
+chip reads the same whichever way the chain's alternation lands — on bright
+text; one parked in a tool call keeps the segment's own shade and dims its
+figures. A background answers "is it still working?" faster than a glyph's
+height did, and it costs nothing: no cell is spent on the signal.
 
-Work is the session record's token traffic, prompt and cache included, not
-generation alone: a sub-agent that read forty files and wrote a summary did the
-work, and output tokens alone would call it idle. It is cumulative rather than
-instantaneous on purpose — what a parent turn is actually waiting on is how
-much each agent has done and for how long — and it costs nothing extra, because
-the session tree read that finds the children (`parentID` on the same listing
-the host's own session picker uses) carries their token totals and spawn times
-along with it. The speed meters were already being filled for every child: a
-sub-agent's deltas arrive with the child's own session id, so the plugin has
-been measuring them all along.
+The figure is wall time since the host created the session, held to four cells
+at most — seconds to 999, then minutes, hours, days — so a job ageing never
+widens the chain by more than a cell. Reading `41s` lit next to `19m` flat says
+the short one is the one still streaming; the long one has been at it most of a
+minute longer and is not. That pairing is what the segment is for: which agents
+the turn is still waiting on, and for how long.
 
-Both glyphs and figures scale off the whole fleet, not the busiest agent, so
-four agents splitting the work evenly read `▂▂▂▂` instead of one arbitrary
-winner and three flat lines. Spawn order fixes each agent's cell, so the shape
-can be read across paints. Elapsed holds four cells — seconds to 999, then
-minutes, hours, days — so a job ageing never widens the chain by more than a
-cell. Past three agents the count still says how many are running and the three
-longest-running keep their cells: `5 █2m·▃41s·▂9s+2`.
+A block glyph per agent was the alternative: its share of the fleet's token
+traffic as a `▁▂▃▄▅▆▇█` height. That shape says who is doing more work, but it
+pushes the liveness distinction into the glyph's colour, and at a glance a
+shade reads faster than a height — the segment answers "is the turn still
+waiting?" first, so the shade wins. The children come from the same listing the
+host's own session picker uses (`parentID`), and `session.status` says which
+are still running, with meter activity as the fallback for a build that does
+not answer it.
+
+Spawn order fixes each chip's place, so the shape can be read across paints,
+and past three agents the count still says how many are running while the three
+longest-running — the ones the turn is waiting on — keep their chips:
+`5 120s 41s 9s+2`.
 
 The segment sits in front of the context window for the same reason shells and
 speed do — it swings in and out as agents spawn and finish, and in a
 right-anchored chain only the front has the gap to absorb that flux. Its dark
 shade is picked from whatever segment follows it, so the alternation holds
-whichever readings are on screen. A narrow pane drops the elapsed figures first
-(`3 █▃▂`), having given up the decorative bars and the gauge already, and the
+whichever readings are on screen. A narrow pane drops the chips first, leaving
+the bare count, having given up the decorative bars and the gauge already; the
 count is the last thing to leave, with the model.
 
 ### Paid or local?
@@ -228,7 +230,7 @@ the μ average.
 |------|------|
 | `src/tui.tsx` | Plugin entry: event wiring, host reads, segments (including the sub-agent fleet), quota, compaction, slot |
 | `src/meter.ts` | The lean speed meter (sliding, cumulative, calibration) |
-| `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars, workload blocks, level picking |
+| `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars, level picking |
 | `src/format.ts` | Token counts, money, durations, quota countdown, the sub-agent tree walk, truncation |
 
 ## Credits

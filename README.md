@@ -13,7 +13,8 @@ It merges two things:
   where tok/s and context pressure are the numbers that matter.
 - **The quota readings geminiStatusline shows** — when the model bills per
   token, the right side swaps speed and cache for session tokens and the
-  plan's remaining 5h / 7d / 30d windows.
+  plan's remaining 5h / 7d windows, with the 30d standing in once the month
+  runs low.
 
 ```
  Left (gemini's chain):            Right (the metrics):
@@ -24,7 +25,7 @@ The right side has two faces, picked by what the model costs:
 
 ```
  local / free model:  [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost]
- paid model:          [ctx] [⇡ in ⇣ out] [ 5h quota] [ 7d quota] [30d quota] [$cost]
+ paid model:          [ctx] [⇡ in ⇣ out] [ 5h quota] [ 7d quota] [$cost]
 ```
 
 ## Layout
@@ -33,7 +34,7 @@ The right side has two faces, picked by what the model costs:
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model, folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
 | **Right, local** | running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set |
-| **Right, paid** | context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), plan quota windows (5h / 7d / 30d: reset countdown, remaining bar, remaining %), cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
+| **Right, paid** | context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), two plan quota windows (reset countdown, remaining bar, remaining %), cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
 
 The two readings that swing in and out — shells (starting or stopping) and
 speed (its gauge and figures appearing and resting) — sit at the start of the
@@ -48,6 +49,13 @@ placement), so the right side carries the metrics only. Ahead/behind counts
 are not shown: OpenCode's VCS API exposes the branch and file changes, but
 not upstream tracking — and reading them would mean spawning `git`, which
 this plugin never does.
+
+Two quota windows earn a seat, never three: the 5h and the 7d are the
+everyday pair, and the month is too slow a reading to spend cells on — until
+it is nearly gone, at which point it takes the 7d's seat (under 20% left, one
+window about to run dry outranking the week that contains it). The swap is
+decided per paint from the window readings, so it happens the moment the
+month crosses the line and goes back when the window renews.
 
 Threshold colours follow geminiStatusline: the context segment is surface
 below 50%, orange from 50%, red from 80; speed figures are green ≥ 50 tok/s,

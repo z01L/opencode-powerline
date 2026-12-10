@@ -7,7 +7,8 @@
  *   Right, local model (rashidrazak's metrics):
  *           [shells] [speed] [context] [cache] [cost]
  *   Right, paid model (geminiStatusline's quota face):
- *           [context] [tokens] [5h] [7d] [30d] [cost]
+ *           [context] [tokens] [5h] [7d] [cost]
+ *           — the 30d window takes the 7d's seat under 20% left
  *
  * A lean rewrite of the upstream plugin: the estimation maths and the host
  * reads that matter, without the configuration system, palette indirection,
@@ -82,9 +83,12 @@ import {
   cacheShare,
   shellsLabel,
   tokenTotal,
+  remainingShare,
+  shownPlanWindows,
   truncate,
   latestWindow,
   type ModelRef,
+  type PlanWindow,
   type TokenRecord,
   type WindowRow,
 } from "./format.ts"
@@ -206,15 +210,13 @@ interface QuotaReading {
 
 /** One quota segment's content, before a shade is picked for it. */
 interface QuotaMeter {
+  window: PlanWindow
   /** The window's name, drawn after the reset countdown. */
   label: string
   icon: string
   accent: string
-  /** The monthly window and the budget: the first quota readings to go. */
-  secondary: boolean
-  /** Share of the window already spent. */
-  percent: number
-  limited: boolean
+  /** Share of the window still available, 0–100. */
+  remaining: number
   resetsAt: number | undefined
 }
 
@@ -231,8 +233,10 @@ interface Level {
   quotaBars?: boolean
   /** The quota reset countdowns. */
   quotaReset?: boolean
-  /** The monthly window and the workspace budget. */
-  quotaSecondary?: boolean
+  /** The second quota window, once one segment too many. */
+  quotaSecond?: boolean
+  /** The workspace budget. */
+  budget?: boolean
 }
 
 /**
@@ -244,31 +248,41 @@ interface Level {
 const LEVELS: Level[] = [
   {},
   { quotaBars: false },
-  { quotaBars: false, quotaSecondary: false },
-  { quotaBars: false, quotaSecondary: false, gauge: false },
-  { quotaBars: false, quotaSecondary: false, gauge: false, tokens: false },
+  { quotaBars: false, budget: false },
+  { quotaBars: false, budget: false, gauge: false },
+  { quotaBars: false, budget: false, gauge: false, tokens: false },
   {
     quotaBars: false,
-    quotaSecondary: false,
+    budget: false,
     gauge: false,
     tokens: false,
     quotaReset: false,
   },
   {
     quotaBars: false,
-    quotaSecondary: false,
-    quotaReset: false,
+    budget: false,
     gauge: false,
     tokens: false,
+    quotaReset: false,
+    quotaSecond: false,
+  },
+  {
+    quotaBars: false,
+    budget: false,
+    gauge: false,
+    tokens: false,
+    quotaReset: false,
+    quotaSecond: false,
     compactLeft: true,
     cost: false,
   },
   {
     quotaBars: false,
-    quotaSecondary: false,
-    quotaReset: false,
+    budget: false,
     gauge: false,
     tokens: false,
+    quotaReset: false,
+    quotaSecond: false,
     compactLeft: true,
     cost: false,
     cache: false,
@@ -276,10 +290,11 @@ const LEVELS: Level[] = [
   },
   {
     quotaBars: false,
-    quotaSecondary: false,
-    quotaReset: false,
+    budget: false,
     gauge: false,
     tokens: false,
+    quotaReset: false,
+    quotaSecond: false,
     compactLeft: true,
     cost: false,
     cache: false,
@@ -922,31 +937,33 @@ export default Plugin.define({
       return segments
     }
 
-    /** The plan's quota windows, in the order geminiStatusline draws them. */
+    /**
+     * The plan's quota windows, in the order geminiStatusline draws them. All
+     * three are read; which of them earn a segment is a separate question.
+     */
     const quotaMeters = (limits: UsageLimits | null | undefined): QuotaMeter[] => {
       const go = limits?.go
       const meters: QuotaMeter[] = []
       const add = (
+        window: PlanWindow,
         label: string,
         icon: string,
         accent: string,
-        secondary: boolean,
         meter: UsageMeter | undefined,
       ) => {
-        if (meter === undefined || typeof meter.percent !== "number" || !Number.isFinite(meter.percent)) return
+        if (meter === undefined || typeof meter.percent !== "number") return
         meters.push({
+          window,
           label,
           icon,
           accent,
-          secondary,
-          percent: meter.percent,
-          limited: meter.limited === true,
+          remaining: remainingShare(meter.percent, meter.limited === true),
           resetsAt: typeof meter.resetsAt === "number" ? meter.resetsAt : undefined,
         })
       }
-      add("5h", ICON_CLOCK, TN.purple, false, go?.rolling)
-      add("7d", ICON_CAL, TN.cyan, false, go?.weekly)
-      add("30d", ICON_CAL, TN.yellow, true, go?.monthly)
+      add("rolling", "5h", ICON_CLOCK, TN.purple, go?.rolling)
+      add("weekly", "7d", ICON_CAL, TN.cyan, go?.weekly)
+      add("monthly", "30d", ICON_CAL, TN.yellow, go?.monthly)
       return meters
     }
 
@@ -965,12 +982,11 @@ export default Plugin.define({
       if (!(limit > 0)) return undefined
       const spent = typeof budget.spent === "number" ? Math.max(0, budget.spent) : 0
       return {
+        window: "budget",
         label: `${spent.toFixed(2)}/${limit.toFixed(2)}`,
         icon: "$",
         accent: TN.green,
-        secondary: true,
-        percent: (spent / limit) * 100,
-        limited: spent >= limit,
+        remaining: remainingShare((spent / limit) * 100),
         resetsAt: undefined,
       }
     }
@@ -982,7 +998,7 @@ export default Plugin.define({
      * 15% and under, orange at 40 — and a limited window draws as empty.
      */
     const quotaSegment = (meter: QuotaMeter, now: number, level: Level, bg: string): Segment => {
-      const remaining = meter.limited ? 0 : Math.max(0, Math.min(100, 100 - meter.percent))
+      const remaining = meter.remaining
       const reset =
         level.quotaReset !== false && meter.resetsAt !== undefined && meter.resetsAt > now
           ? countdown(meter.resetsAt - now)
@@ -1056,8 +1072,16 @@ export default Plugin.define({
       const meters = quotaMeters(limits)
       const budget = budgetMeter(limits)
       if (budget !== undefined) meters.push(budget)
-      for (const meter of meters) {
-        if (meter.secondary && level.quotaSecondary === false) continue
+
+      // Two windows at most: the 5h and the 7d, unless the month is nearly
+      // spent and takes the 7d's seat. A narrow pane gives the second one up
+      // before it starts eating the left chain.
+      const windows = level.quotaSecond === false ? 1 : 2
+      let drawn = 0
+      for (const meter of shownPlanWindows(meters)) {
+        if (meter.window === "budget" && level.budget === false) continue
+        if (meter.window !== "budget" && drawn >= windows) continue
+        if (meter.window !== "budget") drawn++
         const segment = quotaSegment(meter, r.now, level, next)
         segments.push(segment)
         next = oppositeDark(segment.bg)

@@ -95,6 +95,46 @@ export function tokenTotal(tokens?: TokenRecord): number {
   return (tokens.input ?? 0) + (tokens.output ?? 0) + (tokens.reasoning ?? 0)
 }
 
+/** A plan's quota window, as the host reports them. */
+export type PlanWindow = "rolling" | "weekly" | "monthly" | "budget"
+
+/** Below this share left, the month takes the week's seat on the line. */
+export const MONTH_ALERT_PERCENT = 20
+
+/** The share of a window still available, from the share spent. */
+export function remainingShare(percent: number, limited?: boolean): number {
+  if (limited) return 0
+  if (!Number.isFinite(percent)) return 0
+  return Math.max(0, Math.min(100, 100 - percent))
+}
+
+/**
+ * Which plan windows earn a segment: two at most.
+ *
+ * The 5h and the 7d are the everyday pair — the pair geminiStatusline draws.
+ * The month is too slow a reading to sit on the line alongside them, but it
+ * cannot be ignored either: once it has under a fifth left it takes the 7d's
+ * seat, because a window about to run dry outranks the week it contains. A
+ * workspace budget is the only window a pay-as-you-go org has, so it always
+ * comes along.
+ */
+export function shownPlanWindows<Window extends { window: PlanWindow; remaining: number }>(
+  windows: readonly Window[],
+): Window[] {
+  const rolling = windows.find((entry) => entry.window === "rolling")
+  const weekly = windows.find((entry) => entry.window === "weekly")
+  const monthly = windows.find((entry) => entry.window === "monthly")
+  const budget = windows.find((entry) => entry.window === "budget")
+
+  const shown: Window[] = []
+  if (rolling !== undefined) shown.push(rolling)
+  if (monthly !== undefined && monthly.remaining < MONTH_ALERT_PERCENT) shown.push(monthly)
+  else if (weekly !== undefined) shown.push(weekly)
+  else if (monthly !== undefined) shown.push(monthly)
+  if (budget !== undefined) shown.push(budget)
+  return shown
+}
+
 /**
  * The window's occupant: the newest assistant message that has reported usage.
  * The session record's token totals are cumulative across turns, so the

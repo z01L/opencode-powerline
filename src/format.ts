@@ -1,6 +1,6 @@
 /**
- * Formatting for the status line: token counts, money, elapsed time, and the
- * readings drawn from a session's token record. Pure, no host imports.
+ * Formatting for the status line: token counts, money, quota countdowns, and
+ * the readings drawn from a session's token record. Pure, no host imports.
  */
 
 /** `572.7k`, `1.2M` — compact counts with one decimal past a thousand. */
@@ -13,16 +13,6 @@ export function compact(value: number): string {
 /** `$0.75` — US dollars, two decimals. */
 export function money(value: number): string {
   return `$${value.toFixed(2)}`
-}
-
-/** `45s`, `12m04s`, `2h07m` — coarse by design; it is a glance, not a stopwatch. */
-export function duration(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1_000))
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`
-  const hours = Math.floor(minutes / 60)
-  return `${hours}h${String(minutes % 60).padStart(2, "0")}m`
 }
 
 /** `4h`, `4.9h`, `3.3d` — one decimal past the unit, as geminiStatusline draws it. */

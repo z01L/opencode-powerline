@@ -134,6 +134,38 @@ export function oppositeDark(bg: string): string {
 }
 
 /**
+ * The compaction level to paint: the one already in use while it still fits,
+ * the first leaner one when it no longer does, and a richer one only when it
+ * has a cell to spare.
+ *
+ * Levels run widest first and never widen as the index grows, so a level that
+ * does not fit means every richer one is out too. The point of asking the
+ * current level first is hysteresis: a token figure growing by a cell must not
+ * tear the line down to a leaner layout and let it climb back on the next
+ * paint — at a boundary that reads as segments flickering in and out.
+ */
+export function pickLevel(
+  levels: number,
+  used: (index: number) => number,
+  width: number,
+  current: number,
+): number {
+  if (levels <= 0) return 0
+  const last = levels - 1
+  const index = Math.max(0, Math.min(last, current))
+  if (used(index) > width) {
+    for (let i = index + 1; i <= last; i++) {
+      if (used(i) <= width) return i
+    }
+    return last
+  }
+  for (let i = 0; i < index; i++) {
+    if (used(i) + 1 <= width) return i
+  }
+  return index
+}
+
+/**
  * Cell-for-cell equality of two rendered lines. A paint whose figures did not
  * move hands back the previous array instead of a fresh one, and Solid's
  * reference-equality memo comparison then suppresses every downstream

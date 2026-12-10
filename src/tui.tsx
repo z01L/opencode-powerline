@@ -4,16 +4,19 @@
  * OpenCode's TUI.
  *
  *   Left  (geminiStatusline's chain):        [agent] [model] [folder] [git branch + changes]
- *   Right (the metrics @rashidrazak/opencode-status-line presents):
- *           [context] [cache] [speed] [cost] [time] [shells]
+ *   Right, local model (rashidrazak's metrics):
+ *           [shells] [speed] [context] [cache] [cost]
+ *   Right, paid model (geminiStatusline's quota face):
+ *           [context] [tokens] [5h] [7d] [30d] [cost]
  *
  * A lean rewrite of the upstream plugin: the estimation maths and the host
  * reads that matter, without the configuration system, palette indirection,
  * multi-surface placement, guard layers, statistics and resume seeding. The
  * shared readings (session record, context window, branch, diff, shells,
- * speed) are computed once per paint and every compaction level re-renders
- * from them; the 250ms ticker runs only while something is streaming, and a
- * 1s heartbeat keeps the elapsed clock honest while idle.
+ * speed, quota) are computed once per paint and every compaction level
+ * re-renders from them; the 250ms ticker runs only while something is
+ * streaming, and a 1s heartbeat keeps the settled figures and the quota
+ * countdowns honest while idle.
  *
  * Per-paint reads stay off the heavy structures: the model catalogue is
  * resolved once per entry (invalidated by the host's own update events), the
@@ -46,6 +49,7 @@ import {
   renderLeftChain,
   renderRightChain,
   chainWidth,
+  pickLevel,
   type Part,
   type Segment,
 } from "./theme.ts"
@@ -73,7 +77,6 @@ import {
 import {
   compact,
   money,
-  duration,
   countdown,
   contextUsed,
   cacheShare,
@@ -89,7 +92,7 @@ import {
 /** How often the line repaints while something is streaming. */
 const TICK_MS = 250
 
-/** How often the elapsed clock repaints while idle. */
+/** How often the settled figures repaint while idle. */
 const HEARTBEAT_MS = 1_000
 
 /** The uncommitted-change reading is cached this long, and re-asked after a turn. */
@@ -136,7 +139,6 @@ interface SessionUsage {
   cost?: number
   tokens?: TokenRecord
   model?: { id?: string; providerID?: string }
-  time?: { created?: number }
   location?: SessionLocation
   agent?: string | { name?: string }
   agentID?: string
@@ -222,7 +224,6 @@ interface Level {
   tokens?: boolean
   compactLeft?: boolean
   cost?: boolean
-  time?: boolean
   cache?: boolean
   shells?: boolean
   model?: boolean
@@ -261,7 +262,6 @@ const LEVELS: Level[] = [
     tokens: false,
     compactLeft: true,
     cost: false,
-    time: false,
   },
   {
     quotaBars: false,
@@ -271,7 +271,6 @@ const LEVELS: Level[] = [
     tokens: false,
     compactLeft: true,
     cost: false,
-    time: false,
     cache: false,
     shells: false,
   },
@@ -283,7 +282,6 @@ const LEVELS: Level[] = [
     tokens: false,
     compactLeft: true,
     cost: false,
-    time: false,
     cache: false,
     shells: false,
     model: false,
@@ -318,7 +316,7 @@ export default Plugin.define({
     const [version, setVersion] = createSignal(0, { equals: false })
     const bump = () => setVersion((value) => value + 1)
 
-    /** Keeps the elapsed clock and settled figures repainting while idle. */
+    /** Keeps the settled figures and the quota countdowns repainting while idle. */
     const heartbeat = setInterval(bump, HEARTBEAT_MS)
     /** Runs only while something is streaming; a delta wakes it again. */
     let timer: ReturnType<typeof setInterval> | undefined
@@ -381,8 +379,7 @@ export default Plugin.define({
       const location = sessionLocation(sessionID)
       const reading = diffs.get(diffKey(location))
       if (reading) reading.at = 0
-      const quota = quotas.get(diffKey(location))
-      if (quota) quota.at = 0
+      staleQuota()
       bump()
     }
 
@@ -461,9 +458,10 @@ export default Plugin.define({
         modelCache.clear()
         bump()
       }),
-      // A credential or plan change can move the quota windows: re-read.
+      // A credential or plan change can move the quota windows: re-read, but
+      // keep the numbers up until the fresh ones land.
       on("credential.updated", () => {
-        quotas.clear()
+        staleQuota()
         bump()
       }),
     ]
@@ -554,14 +552,11 @@ export default Plugin.define({
     const LOCAL_PROVIDERS =
       /^(ollama|omlx|lm-?studio|llama[-.]?cpp|llamafile|vllm|mlx|localai|kobold(cpp)?|tabby|jan)$/i
 
-    /**
-     * Whether the model bills per token — the switch between the two right
-     * chains. Money already spent on the session is proof; otherwise the
-     * catalogue's price is the signal. A local runtime declares no price
-     * (and is named as one), so a served-here model answers no and keeps the
-     * speed and cache readings, where a paid one answers yes and reads quota.
-     */
-    const billsPerToken = (
+    /** The last confident price reading per model: the catalogue blinks, the verdict does not. */
+    const billed = new Map<string, boolean>()
+
+    /** The price reading itself, from whatever the catalogue said this paint. */
+    const priced = (
       model: ModelRef | undefined,
       info: CatalogEntry | undefined,
       session: SessionUsage | undefined,
@@ -580,10 +575,42 @@ export default Plugin.define({
       return false
     }
 
+    /**
+     * Whether the model bills per token — the switch between the two right
+     * chains. Money already spent on the session is proof; otherwise the
+     * catalogue's price is the signal. A local runtime declares no price
+     * (and is named as one), so a served-here model answers no and keeps the
+     * speed and cache readings, where a paid one answers yes and reads quota.
+     *
+     * The catalogue is briefly empty while it reloads (`model.updated` and
+     * `provider.updated` fire around a refresh), and swapping the whole right
+     * chain for that one frame is the one thing worse than a stale answer: a
+     * missing entry re-uses the last verdict instead of demoting the model.
+     */
+    const billsPerToken = (
+      model: ModelRef | undefined,
+      info: CatalogEntry | undefined,
+      session: SessionUsage | undefined,
+    ): boolean => {
+      const key = model?.id !== undefined && model.providerID !== undefined ? modelCacheKey(model) : undefined
+      const known = key !== undefined ? billed.get(key) : undefined
+      if (info === undefined && known !== undefined) return known
+
+      const verdict = priced(model, info, session)
+      if (key !== undefined) billed.set(key, verdict)
+      return verdict
+    }
+
     // ------------------------------------------------------------ plan quota
 
-    const quotas = new Map<string, QuotaReading>()
-    const quotaFetching = new Set<string>()
+    /**
+     * One reading for the whole workspace — the quota windows are the
+     * account's, not the working tree's, so the cache is not keyed by path.
+     * A failed or empty read keeps the last numbers: a blank frame is worse
+     * than a stale one, and the window itself settles on the next turn.
+     */
+    let quota: QuotaReading | undefined
+    let quotaFetching = false
 
     /** The host's quota read: one call shape, wherever the build keeps it. */
     type LimitsCall = (input?: { location?: { directory?: string } }) => Promise<unknown>
@@ -614,39 +641,49 @@ export default Plugin.define({
       return undefined
     }
 
-    const refreshQuota = (key: string, location: SessionLocation) => {
-      if (quotaFetching.has(key)) return
+    /** Keep the numbers on screen and stamp the reading so a retry waits a beat. */
+    const settleQuota = (limits: UsageLimits | null | undefined) => {
+      quota = { limits: limits ?? quota?.limits ?? null, at: Date.now() }
+    }
+
+    const refreshQuota = (location: SessionLocation) => {
+      if (quotaFetching) return
       const limits = usageLimits()
       if (limits === undefined) {
-        quotas.set(key, { limits: null, at: Date.now() })
+        settleQuota(null)
         return
       }
-      quotaFetching.add(key)
+      quotaFetching = true
       try {
         const input = location.directory ? { location: { directory: location.directory } } : undefined
         void Promise.resolve(limits(input))
           .then(
             (result) => {
               const data = (result as { data?: UsageLimits | null } | undefined)?.data
-              quotas.set(key, { limits: data ?? null, at: Date.now() })
+              // A blank answer says nothing new: keep what the line already shows.
+              if (data !== null && data !== undefined) settleQuota(data)
+              else settleQuota(undefined)
             },
-            () => quotas.set(key, { limits: null, at: Date.now() }),
+            () => settleQuota(undefined),
           )
           .finally(() => {
-            quotaFetching.delete(key)
+            quotaFetching = false
             bump()
           })
       } catch {
-        quotaFetching.delete(key)
-        quotas.set(key, { limits: null, at: Date.now() })
+        quotaFetching = false
+        settleQuota(undefined)
       }
     }
 
     const quotaReadingFor = (location: SessionLocation, now: number): QuotaReading | undefined => {
-      const key = diffKey(location)
-      const reading = quotas.get(key)
-      if (reading === undefined || now - reading.at >= QUOTA_REFRESH_MS) refreshQuota(key, location)
-      return reading
+      if (quota === undefined || now - quota.at >= QUOTA_REFRESH_MS) refreshQuota(location)
+      return quota
+    }
+
+    /** A plan or credential change: re-read, but leave the numbers up meanwhile. */
+    const staleQuota = () => {
+      if (quota !== undefined) quota.at = 0
     }
 
     // ------------------------------------------------------- uncommitted changes
@@ -813,7 +850,7 @@ export default Plugin.define({
     /**
      * The right chain for a model served from this machine — the metrics
      * @rashidrazak/opencode-status-line presents: shells, speed, context,
-     * cache, cost, time. The two readings that swing in and out — shells (a
+     * cache, cost. The two readings that swing in and out — shells (a
      * shell starting or stopping) and speed (its gauge and figures appearing
      * and resting) — take the front seats, so in a right-anchored chain there
      * is nothing left of them to shift: the empty gap absorbs their flux and
@@ -878,14 +915,6 @@ export default Plugin.define({
         const cost = r.session?.cost
         if (typeof cost === "number" && cost > 0) {
           segments.push(seg(next, [p(money(cost), TN.green)]))
-          next = oppositeDark(next)
-        }
-      }
-
-      if (level.time !== false) {
-        const created = r.session?.time?.created
-        if (typeof created === "number" && created > 0) {
-          segments.push(seg(next, [p(ICON_CLOCK, TN.cyan), p(` ${duration(r.now - created)}`, TN.fg)]))
           next = oppositeDark(next)
         }
       }
@@ -990,8 +1019,8 @@ export default Plugin.define({
      * The right chain for a model that bills per token: the context window,
      * what the session has spent, and the plan's remaining quota with its
      * reset countdowns — geminiStatusline's right side, for OpenCode. Cost
-     * and elapsed time keep the tail, where the figures in flux cannot shift
-     * them, and the gap absorbs the rest.
+     * keeps the tail, where the figures in flux cannot shift it, and the gap
+     * absorbs the rest.
      */
     const paidChain = (r: Readings, level: Level): Segment[] => {
       const segments: Segment[] = [contextSegment(r, level)]
@@ -1041,13 +1070,6 @@ export default Plugin.define({
         }
       }
 
-      if (level.time !== false) {
-        const created = r.session?.time?.created
-        if (typeof created === "number" && created > 0) {
-          add([p(ICON_CLOCK, TN.cyan), p(` ${duration(r.now - created)}`, TN.fg)])
-        }
-      }
-
       return segments
     }
 
@@ -1067,6 +1089,9 @@ export default Plugin.define({
       parts.push(...renderRightChain(right))
       return parts
     }
+
+    /** The compaction level in use: the next paint starts from it, not from scratch. */
+    let levelIndex = 0
 
     const buildLine = (sessionID: string, width: number, now: number): Part[] => {
       const session = sessionUsage(sessionID)
@@ -1095,18 +1120,30 @@ export default Plugin.define({
         quota: quotaReadingFor(location, now),
       }
 
-      for (const level of LEVELS) {
-        const left = leftChain(readings, level)
-        const right = rightChain(readings, level)
-        const leftWidth = chainWidth(left)
-        const rightWidth = chainWidth(right)
-        if (leftWidth + rightWidth + 2 <= width) {
-          return joinChains(left, right, width - leftWidth - rightWidth)
+      // Every level is built at most once per paint, and only the levels the
+      // choice actually needs: measuring all of them would rebuild the whole
+      // line nine times for figures that are already in hand.
+      const lines: Array<{ left: Segment[]; right: Segment[] } | undefined> = []
+      const widths: number[] = []
+      const used = (index: number): number => {
+        if (widths[index] === undefined) {
+          const level = LEVELS[index]!
+          const left = leftChain(readings, level)
+          const right = rightChain(readings, level)
+          lines[index] = { left, right }
+          widths[index] = chainWidth(left) + chainWidth(right) + 2
         }
+        return widths[index]!
       }
-      // Still too wide: render the leanest level and let the pane clip.
-      const level = LEVELS[LEVELS.length - 1]!
-      return joinChains(leftChain(readings, level), rightChain(readings, level), 2)
+
+      // The level already on screen keeps its place unless the pane forces a
+      // move, so a figure growing by a cell cannot make the layout flicker.
+      levelIndex = pickLevel(LEVELS.length, used, width, levelIndex)
+      const chosen = lines[levelIndex]!
+      const fitted = widths[levelIndex]!
+      // Too wide for even the leanest level: keep the 2-cell gap and let the
+      // pane clip.
+      return joinChains(chosen.left, chosen.right, fitted <= width ? width - fitted + 2 : 2)
     }
 
     /** The line a non-session route paints: shared, so the memo can hand back

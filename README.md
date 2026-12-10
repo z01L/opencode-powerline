@@ -8,8 +8,8 @@ It merges two things:
   segments with background colours, `` arrows, Nerd Font icons, and the
   same Tokyo Night palette.
 - **The information [`@rashidrazak/opencode-status-line`](https://github.com/rashidrazak/opencode-status-line)
-  presents** — context window, cache, streaming speed, cost, elapsed time,
-  uncommitted changes and running shells. Useful when running local models,
+  presents** — context window, cache, streaming speed, cost, uncommitted
+  changes and running shells. Useful when running local models,
   where tok/s and context pressure are the numbers that matter.
 - **The quota readings geminiStatusline shows** — when the model bills per
   token, the right side swaps speed and cache for session tokens and the
@@ -17,14 +17,14 @@ It merges two things:
 
 ```
  Left (gemini's chain):            Right (the metrics):
- [AGENT] [✦ model] [ folder] [ branch +12 -3]   [shells] [↯ speed] [▐ctx▌] [⧉ cache] [$cost] [ time]
+ [AGENT] [✦ model] [ folder] [ branch +12 -3]   [shells] [↯ speed] [▐ctx▌] [⧉ cache] [$cost]
 ```
 
 The right side has two faces, picked by what the model costs:
 
 ```
- local / free model:  [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost] [ time]
- paid model:          [ctx] [⇡ in ⇣ out] [ 5h quota] [ 7d quota] [30d quota] [$cost] [ time]
+ local / free model:  [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost]
+ paid model:          [ctx] [⇡ in ⇣ out] [ 5h quota] [ 7d quota] [30d quota] [$cost]
 ```
 
 ## Layout
@@ -32,8 +32,8 @@ The right side has two faces, picked by what the model costs:
 | Side | Segments | Source |
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model, folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
-| **Right, local** | running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost, elapsed time | `@rashidrazak/opencode-status-line`'s default segment set |
-| **Right, paid** | context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), plan quota windows (5h / 7d / 30d: reset countdown, remaining bar, remaining %), cost, elapsed time | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
+| **Right, local** | running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set |
+| **Right, paid** | context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), plan quota windows (5h / 7d / 30d: reset countdown, remaining bar, remaining %), cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
 
 The two readings that swing in and out — shells (starting or stopping) and
 speed (its gauge and figures appearing and resting) — sit at the start of the
@@ -41,7 +41,7 @@ right section on purpose. In a right-anchored chain a width change shifts
 only the segments to its left, so pinned to the front their flux is absorbed
 by the empty gap and the stable segments never move. The paid chain follows
 the same rule: the context and token figures take the front seats, the quota
-countdowns follow, and cost and elapsed time hold the tail.
+countdowns follow, and cost holds the tail.
 
 The uncommitted-change counts live in the left git segment (gemini's
 placement), so the right side carries the metrics only. Ahead/behind counts
@@ -56,6 +56,12 @@ yellow ≥ 20, red below. The quota segments use gemini's bands on what is
 otherwise the window's accent (purple 5h, cyan 7d, yellow 30d) with a
 coloured bar. A window the plan has marked limited draws empty and red.
 
+Compaction is sticky, not re-chosen from scratch on every paint: the level on
+screen keeps its place while it fits, drops only when the pane forces it, and
+climbs back only with a cell to spare. Figures grow by a cell all the time
+while a model streams, and without that margin a line sitting near a boundary
+would flicker between layouts.
+
 ### Paid or local?
 
 The switch is the catalogue price. A model the host lists with a per-token
@@ -67,6 +73,15 @@ never treated as paid. The quota read itself is cached for a minute and
 re-asked after each turn, so it never sits on the paint path; a host without
 the quota surface, or a workspace with no plan, simply shows no quota
 segments.
+
+Neither face is allowed to flicker. The catalogue empties for a frame while
+it reloads and `credential.updated` fires around plan and token changes, so
+the line holds what it already knows: a model keeps its last price verdict
+when its catalogue entry goes missing, and a failed or empty quota read keeps
+the numbers on screen and retries a beat later, rather than blanking the
+segments until it lands. The quota is cached once per workspace, not per
+path, so a session whose location shifts mid-turn cannot land on a cold cache
+entry and drop the windows for a frame.
 
 ## Install
 
@@ -117,7 +132,8 @@ where they are real:
 - **Precomputed colours.** The Tokyo Night palette is constants — no theme
   resolution per run, no per-run colourizer guards.
 - **Tickers that stop.** The 250 ms repaint loop runs only while something
-  is streaming; a 1 s heartbeat keeps the elapsed clock honest while idle.
+  is streaming; a 1 s heartbeat keeps the settled figures and the quota
+  countdowns honest while idle.
 - **No `git` subprocess.** Branch and change counts come from OpenCode's
   cached VCS registry (`location.vcs.info`, `client.vcs.status`), refreshed
   on a 5 s interval and re-asked after each turn.
@@ -142,7 +158,7 @@ the μ average.
   one execution busy period; upstream splits queued deliveries into their
   own turns. The sliding ↯ figure is unaffected.
 - **No stats dialog, no config file, no palettes.** One theme, one layout,
-  compaction chosen by width.
+  compaction chosen by width and held until the width changes.
 
 ## Files
 
@@ -150,7 +166,7 @@ the μ average.
 |------|------|
 | `src/tui.tsx` | Plugin entry: event wiring, host reads, segments, quota, compaction, slot |
 | `src/meter.ts` | The lean speed meter (sliding, cumulative, calibration) |
-| `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars |
+| `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars, level picking |
 | `src/format.ts` | Token counts, money, duration, quota countdown, truncation |
 
 ## Credits

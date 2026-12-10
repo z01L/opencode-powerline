@@ -551,7 +551,8 @@ export default Plugin.define({
     }
 
     /** Provider IDs that name a runtime serving models from this machine. */
-    const LOCAL_PROVIDERS = /^(ollama|omlx|lm-?studio|llama[-.]?cpp|llamafile|vllm|mlx|localai|kobold(cpp)?|tabby|jan)$/i
+    const LOCAL_PROVIDERS =
+      /^(ollama|omlx|lm-?studio|llama[-.]?cpp|llamafile|vllm|mlx|localai|kobold(cpp)?|tabby|jan)$/i
 
     /**
      * Whether the model bills per token — the switch between the two right
@@ -584,16 +585,19 @@ export default Plugin.define({
     const quotas = new Map<string, QuotaReading>()
     const quotaFetching = new Set<string>()
 
+    /** The host's quota read: one call shape, wherever the build keeps it. */
+    type LimitsCall = (input?: { location?: { directory?: string } }) => Promise<unknown>
+
     /**
      * The host's quota surface, if this build has one. The read moved under
      * `experimental` at some point, so both spellings are tried; a host
      * without either answers undefined and the quota segments stay off.
      */
-    const usageLimits = (): ((input?: { location?: { directory?: string } }) => Promise<unknown>) | undefined => {
+    const usageLimits = (): LimitsCall | undefined => {
       try {
         const client = context.client as unknown as {
-          experimental?: { usage?: { limits?: (input?: { location?: { directory?: string } }) => Promise<unknown> } }
-          usage?: { limits?: (input?: { location?: { directory?: string } }) => Promise<unknown> }
+          experimental?: { usage?: { limits?: LimitsCall } }
+          usage?: { limits?: LimitsCall }
         }
         const experimental = client.experimental?.usage
         if (experimental !== undefined && typeof experimental.limits === "function") {
@@ -619,7 +623,8 @@ export default Plugin.define({
       }
       quotaFetching.add(key)
       try {
-        void Promise.resolve(limits(location.directory ? { location: { directory: location.directory } } : undefined))
+        const input = location.directory ? { location: { directory: location.directory } } : undefined
+        void Promise.resolve(limits(input))
           .then(
             (result) => {
               const data = (result as { data?: UsageLimits | null } | undefined)?.data
@@ -948,9 +953,7 @@ export default Plugin.define({
      * 15% and under, orange at 40 — and a limited window draws as empty.
      */
     const quotaSegment = (meter: QuotaMeter, now: number, level: Level, bg: string): Segment => {
-      const remaining = meter.limited
-        ? 0
-        : Math.max(0, Math.min(100, 100 - meter.percent))
+      const remaining = meter.limited ? 0 : Math.max(0, Math.min(100, 100 - meter.percent))
       const reset =
         level.quotaReset !== false && meter.resetsAt !== undefined && meter.resetsAt > now
           ? countdown(meter.resetsAt - now)

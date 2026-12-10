@@ -22,6 +22,22 @@ function tenths(value: number, unit: string): string {
 }
 
 /**
+ * `42s`, `999s`, `16m`, `999m`, `3h` — the sub-agent elapsed reading, four
+ * cells at most. The count runs to three digits and then the unit steps up,
+ * so a figure never widens the chain by more than one cell as a job ages; the
+ * day tier is only reachable after 41 days and clamps at `999d`.
+ */
+export function elapsed(ms: number): string {
+  const seconds = Number.isFinite(ms) ? Math.max(0, ms) / 1_000 : 0
+  if (seconds < 1_000) return `${Math.floor(seconds)}s`
+  const minutes = seconds / 60
+  if (minutes < 1_000) return `${Math.floor(minutes)}m`
+  const hours = minutes / 60
+  if (hours < 1_000) return `${Math.floor(hours)}h`
+  return `${Math.min(999, Math.floor(hours / 24))}d`
+}
+
+/**
  * `45s`, `12m`, `4.9h`, `3.3d` — geminiStatusline's countdown: how long a
  * quota window has left. Coarser than `duration` on purpose, so a countdown
  * holds its width instead of reflowing the chain every repaint.
@@ -60,6 +76,48 @@ export interface WindowRow {
   type?: string
   tokens?: TokenRecord
   model?: ModelRef
+}
+
+/** A session row's shape for the sub-agent tree walk, read defensively. */
+export interface SessionRow {
+  id?: string
+  parentID?: string
+}
+
+/**
+ * Every session spawned under `sessionID`, nearest first — the sub-agent tree
+ * walked through `parentID`.
+ *
+ * The walk starts from the session on screen rather than from the root, and
+ * from the flat listing rather than the host's `family` reading, which is
+ * keyed by root: a session opened in its own tab therefore reports the agents
+ * *it* owns, not its siblings'. Cycles are impossible in a well-formed tree,
+ * but the `seen` set means a malformed one cannot hang a paint.
+ */
+export function descendants(rows: readonly SessionRow[] | undefined, sessionID: string): string[] {
+  const children = new Map<string, string[]>()
+  for (const row of rows ?? []) {
+    if (typeof row?.id !== "string" || typeof row.parentID !== "string") continue
+    const siblings = children.get(row.parentID)
+    if (siblings === undefined) children.set(row.parentID, [row.id])
+    else siblings.push(row.id)
+  }
+  const found: string[] = []
+  const seen = new Set<string>([sessionID])
+  let frontier: string[] = [sessionID]
+  while (frontier.length > 0) {
+    const next: string[] = []
+    for (const parent of frontier) {
+      for (const child of children.get(parent) ?? []) {
+        if (seen.has(child)) continue
+        seen.add(child)
+        found.push(child)
+        next.push(child)
+      }
+    }
+    frontier = next
+  }
+  return found
 }
 
 /**

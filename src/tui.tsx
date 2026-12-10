@@ -5,9 +5,9 @@
  *
  *   Left  (geminiStatusline's chain):        [agent] [model] [folder] [git branch + changes]
  *   Right, local model (rashidrazak's metrics):
- *           [shells] [speed] [context] [cache] [cost]
+ *           [sub-agents] [shells] [speed] [context] [cache] [cost]
  *   Right, paid model (geminiStatusline's quota face):
- *           [context] [tokens] [5h in full] [7d compact] [cost]
+ *           [sub-agents] [context] [tokens] [5h in full] [7d compact] [cost]
  *           — the month takes the week's seat when it is the one at risk
  *
  * A lean rewrite of the upstream plugin: the estimation maths and the host
@@ -42,9 +42,11 @@ import {
   ICON_CTX,
   ICON_CLOCK,
   ICON_CAL,
+  ICON_FLEET,
   seg,
   p,
   bar,
+  workBlock,
   oppositeDark,
   partsEqual,
   renderLeftChain,
@@ -79,6 +81,7 @@ import {
   compact,
   money,
   countdown,
+  elapsed,
   contextUsed,
   cacheShare,
   shellsLabel,
@@ -88,9 +91,11 @@ import {
   planSeats,
   truncate,
   latestWindow,
+  descendants,
   type ModelRef,
   type PlanWindow,
   type QuotaDetail,
+  type SessionRow,
   type TokenRecord,
   type WindowRow,
 } from "./format.ts"
@@ -103,6 +108,9 @@ const HEARTBEAT_MS = 1_000
 
 /** The uncommitted-change reading is cached this long, and re-asked after a turn. */
 const DIFF_REFRESH_MS = 5_000
+
+/** Sub-agent cells drawn in the fleet segment; the count carries the rest. */
+const AGENT_SHOWN = 3
 
 /**
  * The plan's quota is cached this long, and re-asked after a turn. The read
@@ -148,6 +156,7 @@ interface SessionUsage {
   location?: SessionLocation
   agent?: string | { name?: string }
   agentID?: string
+  time?: { created?: number; busy?: number; idle?: number }
 }
 
 /** Where a session's working tree lives. */
@@ -210,6 +219,23 @@ interface QuotaReading {
   at: number
 }
 
+/** One running sub-agent: how much of the fleet's work it carries, and for how long. */
+interface AgentReading {
+  /** Its share of the fleet's total work, 0–1 — one block glyph's height. */
+  share: number
+  /** Wall time since the host created its session. */
+  elapsed: number
+  /** Streaming this instant, rather than parked in a tool call. */
+  live: boolean
+}
+
+/** The sub-agents at work under a session. */
+interface FleetReading {
+  count: number
+  /** The running agents in spawn order, so each one keeps its cell. */
+  agents: AgentReading[]
+}
+
 /** One quota segment's content, before a shade is picked for it. */
 interface QuotaMeter {
   window: PlanWindow
@@ -241,24 +267,42 @@ interface Level {
   quotaSecond?: boolean
   /** The workspace budget. */
   budget?: boolean
+  /** The per-agent elapsed figures; the work glyphs stay. */
+  agentTimes?: boolean
+  /** The whole sub-agent segment, count included. */
+  agents?: boolean
 }
 
 /**
  * Progressive compaction, geminiStatusline's approach: when the line would
  * overflow the pane, whole features move out until it fits — the decorative
- * bars first, then token counts, then left truncation, then the quiet
- * segments, and the model last.
+ * bars first, then the sub-agents' elapsed figures, then token counts, then
+ * left truncation, then the quiet segments, and the model and the fleet's
+ * count last.
  */
 const LEVELS: Level[] = [
   {},
   { quotaBars: false },
   { quotaBars: false, budget: false },
   { quotaBars: false, budget: false, gauge: false },
-  { quotaBars: false, budget: false, gauge: false, tokens: false },
   {
     quotaBars: false,
     budget: false,
     gauge: false,
+    agentTimes: false,
+  },
+  {
+    quotaBars: false,
+    budget: false,
+    gauge: false,
+    agentTimes: false,
+    tokens: false,
+  },
+  {
+    quotaBars: false,
+    budget: false,
+    gauge: false,
+    agentTimes: false,
     tokens: false,
     quotaReset: false,
   },
@@ -266,6 +310,7 @@ const LEVELS: Level[] = [
     quotaBars: false,
     budget: false,
     gauge: false,
+    agentTimes: false,
     tokens: false,
     quotaReset: false,
     quotaSecond: false,
@@ -274,6 +319,7 @@ const LEVELS: Level[] = [
     quotaBars: false,
     budget: false,
     gauge: false,
+    agentTimes: false,
     tokens: false,
     quotaReset: false,
     quotaSecond: false,
@@ -284,6 +330,7 @@ const LEVELS: Level[] = [
     quotaBars: false,
     budget: false,
     gauge: false,
+    agentTimes: false,
     tokens: false,
     quotaReset: false,
     quotaSecond: false,
@@ -296,6 +343,7 @@ const LEVELS: Level[] = [
     quotaBars: false,
     budget: false,
     gauge: false,
+    agentTimes: false,
     tokens: false,
     quotaReset: false,
     quotaSecond: false,
@@ -304,6 +352,7 @@ const LEVELS: Level[] = [
     cache: false,
     shells: false,
     model: false,
+    agents: false,
   },
 ]
 
@@ -321,6 +370,8 @@ interface Readings {
   live: number | undefined
   cum: number | undefined
   now: number
+  /** The sub-agents at work under this session, when any are running. */
+  fleet: FleetReading | undefined
   /** The model bills per token: the right chain reads quota, not speed. */
   paid: boolean
   /** The session's cumulative tokens — what a paid model has billed. */
@@ -464,6 +515,11 @@ export default Plugin.define({
       on("session.execution.interrupted", onTurnEnd),
       // A late belt for a turn whose settlement never arrived.
       on("session.idle", onTurnEnd),
+      // A sub-agent spawning, finishing or changing status moves the fleet
+      // reading, which is read from the session tree rather than from a meter.
+      on("session.created", () => bump()),
+      on("session.deleted", () => bump()),
+      on("session.status", () => bump()),
       // Cost, tokens and the context window live on the session record.
       on("session.usage.updated", () => bump()),
       on("session.model.selected", () => bump()),
@@ -564,6 +620,62 @@ export default Plugin.define({
         return running
       } catch {
         return 0
+      }
+    }
+
+    /**
+     * Whether a sub-agent is at work. The host's own status is authoritative —
+     * it is what the session list draws its spinner from — and meter activity
+     * is the fallback for a build that does not answer.
+     */
+    const agentRunning = (id: string, meter: Meter | undefined, live: boolean, now: number): boolean => {
+      try {
+        const status = context.data.session.status(id)
+        if (status === "running" || status === "idle") return status === "running"
+      } catch {
+        // No status surface: the meter decides.
+      }
+      return live || (meter !== undefined && isActive(meter, now))
+    }
+
+    /**
+     * The sub-agents at work: every descendant session the host reports
+     * running, in spawn order.
+     *
+     * Nothing here touches the transcript. A child's record carries the token
+     * totals — the work reading — its spawn time, and the same `parentID` the
+     * session list is built from; the speed meters are the ones this plugin
+     * has been filling all along, because a child's deltas arrive with the
+     * child's own session id.
+     */
+    const fleetOf = (sessionID: string, now: number): FleetReading | undefined => {
+      const ids = descendants(context.data.session.list() as SessionRow[] | undefined, sessionID)
+      if (ids.length === 0) return undefined
+      const running: Array<{ started: number; work: number; live: boolean }> = []
+      for (const id of ids) {
+        const info = sessionUsage(id)
+        const meter = meters.get(id)
+        const live = meter !== undefined && liveRate(meter, now) !== undefined
+        if (!agentRunning(id, meter, live, now)) continue
+        running.push({
+          started: typeof info?.time?.created === "number" ? info.time.created : now,
+          // Prompt and cache traffic count: an agent that read forty files and
+          // wrote a summary did the work, and generation alone would hide it.
+          work: contextUsed(info?.tokens),
+          live,
+        })
+      }
+      if (running.length === 0) return undefined
+      let total = 0
+      for (const agent of running) total += agent.work
+      running.sort((a, b) => a.started - b.started)
+      return {
+        count: running.length,
+        agents: running.map((agent) => ({
+          share: total > 0 ? agent.work / total : 0,
+          elapsed: Math.max(0, now - agent.started),
+          live: agent.live,
+        })),
       }
     }
 
@@ -1118,12 +1230,51 @@ export default Plugin.define({
     }
 
     /**
+     * The sub-agents at work: the fleet's count, then one cell per agent — the
+     * block is its share of the fleet's work, the figure how long it has been
+     * at it. The glyphs read as a shape before the digits do, so `█ ▃ ▂` says
+     * the first agent is carrying the turn without any arithmetic, and the
+     * elapsed figure says whether that is fast (`41s`) or a grind (`19m`).
+     *
+     * Past AGENT_SHOWN the count still says how many are running, and the
+     * three longest-running — the ones the turn is waiting on — keep their
+     * cells. A glyph is dim while its agent is parked in a tool call and lit
+     * while it streams, so liveness costs no cells at all.
+     */
+    const agentParts = (r: Readings, level: Level): Part[] | undefined => {
+      const fleet = r.fleet
+      if (level.agents === false || fleet === undefined) return undefined
+      const parts: Part[] = [p(ICON_FLEET, TN.purple), p(String(fleet.count), TN.fg)]
+      const shown = fleet.agents.slice(0, AGENT_SHOWN)
+      for (let i = 0; i < shown.length; i++) {
+        const agent = shown[i]!
+        parts.push(p(i === 0 ? " " : "·", TN.comment))
+        parts.push(p(workBlock(agent.share), agent.live ? TN.fg : TN.comment))
+        if (level.agentTimes !== false) parts.push(p(elapsed(agent.elapsed), TN.comment))
+      }
+      const hidden = fleet.count - shown.length
+      if (hidden > 0) parts.push(p(`+${hidden}`, TN.comment))
+      return parts
+    }
+
+    /**
      * The right chain, by what the model costs: a paid model answers with
      * spend and quota, a local one with the speed and cache readings that
      * matter when nothing is metered.
+     *
+     * The fleet takes the front seat either way. It swings in and out as
+     * sub-agents spawn and finish, and in a right-anchored chain only the
+     * front has the gap to absorb that flux — behind the context window it
+     * would shove the tokens, the quota countdowns and the cost sideways on
+     * every spawn. Its shade is picked from the segment that follows it, so
+     * the dark alternation holds whichever readings are present.
      */
-    const rightChain = (r: Readings, level: Level): Segment[] =>
-      r.paid ? paidChain(r, level) : localChain(r, level)
+    const rightChain = (r: Readings, level: Level): Segment[] => {
+      const segments = r.paid ? paidChain(r, level) : localChain(r, level)
+      const parts = agentParts(r, level)
+      if (parts === undefined || segments.length === 0) return segments
+      return [seg(oppositeDark(segments[0]!.bg), parts), ...segments]
+    }
 
     // ------------------------------------------------------------ the line
 
@@ -1159,6 +1310,7 @@ export default Plugin.define({
         live,
         cum: meter !== undefined ? cumulativeRate(meter) : undefined,
         now,
+        fleet: fleetOf(sessionID, now),
         paid: billsPerToken(modelRef, info, session),
         tokens: session?.tokens,
         quota: quotaReadingFor(location, now),

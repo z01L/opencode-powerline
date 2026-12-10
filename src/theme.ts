@@ -33,6 +33,21 @@ export const ICON_MODEL = "✦"
 export const ICON_CTX = "\uf2db"
 export const ICON_CLOCK = "\uf017"
 export const ICON_CAL = "\uf073"
+/** The fleet of sub-agents — a group, so it never reads as the agent on the left. */
+export const ICON_FLEET = "\uf0c0"
+
+/** Workload blocks, shortest to tallest. */
+const WORK_BLOCKS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"] as const
+
+/**
+ * One cell of workload: the block whose height is `share` (0–1) of the fleet's
+ * total work. A block rather than a bar of cells so four sub-agents cost four
+ * cells instead of twelve, and the shape of the fleet reads before the digits.
+ */
+export function workBlock(share: number): string {
+  const clamped = Number.isFinite(share) ? Math.max(0, Math.min(1, share)) : 0
+  return WORK_BLOCKS[Math.round(clamped * (WORK_BLOCKS.length - 1))]!
+}
 
 /**
  * One cell of the line: text drawn in `fg`, optionally on a segment `bg`.

@@ -9,8 +9,8 @@ It merges two things:
   same Tokyo Night palette.
 - **The information [`@rashidrazak/opencode-status-line`](https://github.com/rashidrazak/opencode-status-line)
   presents** — context window, cache, streaming speed, cost, uncommitted
-  changes and running shells. Useful when running local models,
-  where tok/s and context pressure are the numbers that matter.
+  changes, running shells and running sub-agents. Useful when running local
+  models, where tok/s and context pressure are the numbers that matter.
 - **The quota readings geminiStatusline shows** — when the model bills per
   token, the right side swaps speed and cache for session tokens and the
   plan's remaining quota, the window closest to running dry drawn in full and
@@ -18,14 +18,14 @@ It merges two things:
 
 ```
  Left (gemini's chain):            Right (the metrics):
- [AGENT] [✦ model] [ folder] [ branch +12 -3]   [shells] [↯ speed] [▐ctx▌] [⧉ cache] [$cost]
+ [AGENT] [✦ model] [ folder] [ branch +12 -3]   [fleet] [shells] [↯ speed] [▐ctx▌] [⧉ cache] [$cost]
 ```
 
 The right side has two faces, picked by what the model costs:
 
 ```
- local / free model:  [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost]
- paid model:          [ctx] [⇡ in ⇣ out] [ 4h54m/5h ████ 98%] [ 7d 100%] [$cost]
+ local / free model:  [fleet] [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost]
+ paid model:          [fleet] [ctx] [⇡ in ⇣ out] [ 4h54m/5h ████ 98%] [ 7d 100%] [$cost]
 ```
 
 ## Layout
@@ -33,16 +33,17 @@ The right side has two faces, picked by what the model costs:
 | Side | Segments | Source |
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model, folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
-| **Right, local** | running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set |
-| **Right, paid** | context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), two plan quota windows — the tightest in full (countdown, bar, share), the other as label + share — cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
+| **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
+| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), two plan quota windows — the tightest in full (countdown, bar, share), the other as label + share — cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
 
-The two readings that swing in and out — shells (starting or stopping) and
-speed (its gauge and figures appearing and resting) — sit at the start of the
-right section on purpose. In a right-anchored chain a width change shifts
-only the segments to its left, so pinned to the front their flux is absorbed
-by the empty gap and the stable segments never move. The paid chain follows
-the same rule: the context and token figures take the front seats, the quota
-countdowns follow, and cost holds the tail.
+The readings that swing in and out — the sub-agent fleet (agents spawning and
+finishing), shells (starting or stopping) and speed (its gauge and figures
+appearing and resting) — sit at the start of the right section on purpose. In
+a right-anchored chain a width change shifts only the segments to its left, so
+pinned to the front their flux is absorbed by the empty gap and the stable
+segments never move. The paid chain follows the same rule: the fleet, then the
+context and token figures, then the quota countdowns, with cost holding the
+tail.
 
 The uncommitted-change counts live in the left git segment (gemini's
 placement), so the right side carries the metrics only. Ahead/behind counts
@@ -79,6 +80,49 @@ screen keeps its place while it fits, drops only when the pane forces it, and
 climbs back only with a cell to spare. Figures grow by a cell all the time
 while a model streams, and without that margin a line sitting near a boundary
 would flicker between layouts.
+
+### Sub-agents
+
+Running sub-agents get one segment at the front of the right chain — a users
+glyph, the fleet's count, then one cell per agent:
+
+```
+[2 █1m·▂12s]   two agents: the first carrying the work, the second a sliver
+```
+
+The block is that agent's share of the fleet's total token traffic, drawn on a
+one-cell `▁▂▃▄▅▆▇█` ramp, and the figure is how long it has been at it. So
+`█41s` is one agent doing most of the work quickly, while `▂19m` beside it is
+the one worth looking at — a small share after a long time — and a dimmed `▆`
+means the agent is parked in a tool call rather than streaming. Liveness costs
+no cells; the colour carries it.
+
+Work is the session record's token traffic, prompt and cache included, not
+generation alone: a sub-agent that read forty files and wrote a summary did the
+work, and output tokens alone would call it idle. It is cumulative rather than
+instantaneous on purpose — what a parent turn is actually waiting on is how
+much each agent has done and for how long — and it costs nothing extra, because
+the session tree read that finds the children (`parentID` on the same listing
+the host's own session picker uses) carries their token totals and spawn times
+along with it. The speed meters were already being filled for every child: a
+sub-agent's deltas arrive with the child's own session id, so the plugin has
+been measuring them all along.
+
+Both glyphs and figures scale off the whole fleet, not the busiest agent, so
+four agents splitting the work evenly read `▂▂▂▂` instead of one arbitrary
+winner and three flat lines. Spawn order fixes each agent's cell, so the shape
+can be read across paints. Elapsed holds four cells — seconds to 999, then
+minutes, hours, days — so a job ageing never widens the chain by more than a
+cell. Past three agents the count still says how many are running and the three
+longest-running keep their cells: `5 █2m·▃41s·▂9s+2`.
+
+The segment sits in front of the context window for the same reason shells and
+speed do — it swings in and out as agents spawn and finish, and in a
+right-anchored chain only the front has the gap to absorb that flux. Its dark
+shade is picked from whatever segment follows it, so the alternation holds
+whichever readings are on screen. A narrow pane drops the elapsed figures first
+(`3 █▃▂`), having given up the decorative bars and the gauge already, and the
+count is the last thing to leave, with the model.
 
 ### Paid or local?
 
@@ -135,8 +179,8 @@ where they are real:
   hold modes and resume seeding are gone; only the readings the line shows
   remain.
 - **One computation per paint.** Session record, context window, branch,
-  diff, shells, quota and speed readings are read once; every compaction
-  level for a narrow pane re-renders from those readings instead of
+  diff, shells, sub-agent tree, quota and speed readings are read once; every
+  compaction level for a narrow pane re-renders from those readings instead of
   re-reading.
 - **Heavy scans stay off the paint path.** The model catalogue (thousands of
   entries) is resolved once per model and cached, invalidated by the host's
@@ -182,10 +226,10 @@ the μ average.
 
 | File | Role |
 |------|------|
-| `src/tui.tsx` | Plugin entry: event wiring, host reads, segments, quota, compaction, slot |
+| `src/tui.tsx` | Plugin entry: event wiring, host reads, segments (including the sub-agent fleet), quota, compaction, slot |
 | `src/meter.ts` | The lean speed meter (sliding, cumulative, calibration) |
-| `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars, level picking |
-| `src/format.ts` | Token counts, money, duration, quota countdown, truncation |
+| `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars, workload blocks, level picking |
+| `src/format.ts` | Token counts, money, durations, quota countdown, the sub-agent tree walk, truncation |
 
 ## Credits
 

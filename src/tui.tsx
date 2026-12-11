@@ -3,11 +3,11 @@
  * opencode-statusline-powerline — a Tokyo Night powerline status line for
  * OpenCode's TUI.
  *
- *   Left  (geminiStatusline's chain):        [agent] [model] [folder] [git branch + changes]
+ *   Left  (the chain):                       [agent] [model] [folder] [git branch + changes]
  *                                             — a rate-shifted model carries ▲2× / ▼50% →17:00
  *   Right, local model (rashidrazak's metrics):
  *           [sub-agents] [shells] [speed] [context] [cache] [cost]
- *   Right, paid model (geminiStatusline's quota face):
+ *   Right, paid model (the quota face):
  *           [sub-agents] [context] [tokens] [5h] [7d] [30d] [cost]
  *           — all three windows always on the line, each carrying its reset
  *             countdown and remaining share
@@ -269,7 +269,7 @@ interface Level {
 }
 
 /**
- * Progressive compaction, geminiStatusline's approach: when the line would
+ * Progressive compaction: when the line would
  * overflow the pane, whole features move out until it fits — the budget
  * reading first, then the speed gauge, the sub-agents' elapsed figures, the
  * token counts, the quota countdown and the month, then left truncation,
@@ -882,7 +882,7 @@ export default Plugin.define({
     }
 
     /**
-     * The left chain — geminiStatusline's: agent, model, folder, git. The
+     * The left chain: agent, model, folder, git. The
      * folder takes the surface shade only when the chain would otherwise
      * repeat it, and yields when git follows, so no two neighbours collide.
      */
@@ -944,7 +944,7 @@ export default Plugin.define({
     }
 
     /**
-     * The context window: gemini's pressure shades (surface below 50%
+     * The context window: pressure shades (surface below 50%
      * orange from 50, red from 80), the share used, and — space willing —
      * the token count itself.
      */
@@ -1050,7 +1050,7 @@ export default Plugin.define({
     }
 
     /**
-     * The plan's quota windows, in the order geminiStatusline draws them.
+     * The plan's quota windows, 5h then 7d then 30d.
      * All three are read and all three earn a segment — none of them hides.
      */
     const quotaMeters = (limits: UsageLimits | null | undefined): QuotaMeter[] => {
@@ -1105,12 +1105,12 @@ export default Plugin.define({
     }
 
     /**
-     * One quota window, geminiStatusline's shape: the icon, the reset
+     * One quota window: the icon, the reset
      * countdown over the window's name, and that share as a percentage. The
      * share remaining picks the shade — red at 15% and under, orange at 40 —
      * and a limited window draws as empty. Every window carries its countdown
      * (12 Dec 2026, Zol: the reset time belongs to all of them); the
-     * remaining bar gemini draws is gone, which is what pays for the third
+     * remaining bar is gone, which is what pays for the third
      * window's cells. The compaction flags are vetoes on the figures, not on
      * the seat.
      */
@@ -1153,7 +1153,7 @@ export default Plugin.define({
     /**
      * The right chain for a model that bills per token: the context window,
      * what the session has spent, and the plan's remaining quota with its
-     * reset countdowns — geminiStatusline's right side, for OpenCode. Cost
+     * reset countdowns — the paid right side, for OpenCode. Cost
      * keeps the tail, where the figures in flux cannot shift it, and the gap
      * absorbs the rest.
      */

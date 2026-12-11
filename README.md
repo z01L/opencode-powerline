@@ -12,13 +12,13 @@ It merges two things:
   presents** — context window, cache, streaming speed, cost, uncommitted
   changes, running shells and running sub-agents. Useful when running local
   models, where tok/s and context pressure are the numbers that matter.
-- **The quota readings geminiStatusline shows** — when the model bills per
+- **The plan quota and spend readings** — when the model bills per
   token, the right side swaps speed and cache for session tokens and the
   plan's remaining quota: all three windows — 5h, 7d and 30d — always on the
   line, each with its reset countdown and remaining share.
 
 ```
- Left (gemini's chain):            Right (the metrics):
+ Left (the chain):                 Right (the metrics):
  [AGENT] [✦ model] [ folder] [ branch +12 -3]   [fleet] [shells] [↯ speed] [▐ctx▌] [⧉ cache] [$cost]
 ```
 
@@ -46,7 +46,7 @@ so it draws red:
 
 | Side | Segments | Source |
 |------|----------|--------|
-| **Left** | agent (when the session record carries one), model (with `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
+| **Left** | agent (when the session record carries one), model (with `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | the powerline chain, sourced from OpenCode's host APIs |
 | **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
 | **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, 30d), each as countdown + label + share — cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
 
@@ -59,8 +59,8 @@ segments never move. The paid chain follows the same rule: the fleet, then the
 context and token figures, then the quota windows, with cost holding the
 tail.
 
-The uncommitted-change counts live in the left git segment (gemini's
-placement), so the right side carries the metrics only. Ahead/behind counts
+The uncommitted-change counts live in the left git segment, so the right
+side carries the metrics only. Ahead/behind counts
 are not shown: OpenCode's VCS API exposes the branch and file changes, but
 not upstream tracking — and reading them would mean spawning `git`, which
 this plugin never does.
@@ -69,13 +69,13 @@ Every window earns a seat: the 5h, the 7d and the 30d are all on the line,
 whatever their share — no window hides behind another (12 Dec 2026). Each
 draws the same shape — the reset countdown over the window's name, and the
 share remaining — `⟳ 4h54m/5h 98% [3.3d/7d 100%] [29.9d/30d 64%]`. The
-remaining bar gemini draws is gone, which is what pays for the third window's
+remaining bar is gone, which is what pays for the third window's
 cells; a narrow pane still gives up the countdowns, and then the month,
 before it starts eating the left chain.
 
-Threshold colours follow geminiStatusline: the context segment is surface
+Threshold colours: the context segment is surface
 below 50%, orange from 50%, red from 80; speed figures are green ≥ 50 tok/s,
-yellow ≥ 20, red below. The quota segments use gemini's bands on what is
+yellow ≥ 20, red below. The quota segments band on what is
 *left*, not what is spent: red at 15% and under, orange at 40 and under, and
 otherwise the window's accent (purple 5h, cyan 7d, yellow 30d). A window the
 plan has marked limited counts as empty and draws red at 0%.
@@ -285,4 +285,3 @@ the μ average.
 
 - Estimation approach and host-API patterns: [@rashidrazak/opencode-status-line](https://github.com/rashidrazak/opencode-status-line) (MIT).
 - Powerline segment style and arrows: [powerlevel10k](https://github.com/romkatv/powerlevel10k) (MIT), the chain the whole right side is shaped after.
-- Theme, powerline geometry and compaction approach: `geminiStatusline`, the author's unpublished powerline status line.

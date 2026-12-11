@@ -1,13 +1,13 @@
 /**
  * Tokyo Night powerline theme for the OpenCode status line.
  *
- * The visual language of `~/git/geminiStatusline` — Powerlevel10k-style
+ * The visual language — Powerlevel10k-style
  * segments with background colours, powerline arrows and Nerd Font icons —
  * ported to the part-based rendering OpenTUI uses. Pure functions and
  * constants, no host imports.
  */
 
-/** Tokyo Night palette — the same values geminiStatusline draws with. */
+/** Tokyo Night palette — the values every segment draws with. */
 export const TN = {
   bg: "#1A1B26",
   surface: "#24283B",
@@ -22,7 +22,7 @@ export const TN = {
   yellow: "#E0AF68",
 } as const
 
-/** Powerline and Nerd Font glyphs — the code points geminiStatusline uses. */
+/** Powerline and Nerd Font glyphs — the code points the chains draw with. */
 export const PL_RIGHT = "\ue0b0"
 export const PL_LEFT = "\ue0b2"
 export const ICON_BRANCH = "\ue0a0"
@@ -80,7 +80,7 @@ export function chainWidth(segments: Segment[]): number {
 }
 
 /**
- * The left chain, geminiStatusline's `render_left_chain`: each segment padded
+ * The left chain: each segment padded
  * inside its own background, joins drawn as right-pointing triangles in the
  * colour of the segment they leave, on the background of the one they enter.
  * The chain ends in a triangle that fades into the terminal's background.
@@ -104,7 +104,7 @@ export function renderLeftChain(segments: Segment[]): Part[] {
 }
 
 /**
- * The right chain, geminiStatusline's `render_right_chain`: mirrored. It
+ * The right chain: mirrored. It
  * opens with a triangle in the first segment's colour over the terminal
  * background and joins segments with left-pointing triangles, each glyph
  * carrying the colour of the segment it enters.
@@ -123,7 +123,7 @@ export function renderRightChain(segments: Segment[]): Part[] {
   return out
 }
 
-/** A compact █░ progress bar — geminiStatusline's `render_bar`. */
+/** A compact █░ progress bar. */
 export function bar(pct: number, width: number, fill: string, empty: string): Part[] {
   const clamped = Math.max(0, Math.min(100, pct))
   const filled = Math.round((clamped / 100) * width)

@@ -23,7 +23,7 @@ export function clock(ms: number): string {
   return `${hours}:${minutes}`
 }
 
-/** `4h`, `4.9h`, `3.3d` — one decimal past the unit, as geminiStatusline draws it. */
+/** `4h`, `4.9h`, `3.3d` — one decimal past the unit. */
 function tenths(value: number, unit: string): string {
   if (value % 10 === 0) return `${value / 10}${unit}`
   return `${Math.floor(value / 10)}.${value % 10}${unit}`
@@ -46,7 +46,7 @@ export function elapsed(ms: number): string {
 }
 
 /**
- * `45s`, `12m`, `4.9h`, `3.3d` — geminiStatusline's countdown: how long a
+ * `45s`, `12m`, `4.9h`, `3.3d` — the countdown: how long a
  * quota window has left. Coarser than `duration` on purpose, so a countdown
  * holds its width instead of reflowing the chain every repaint.
  */

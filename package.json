@@ -1,7 +1,7 @@
 {
   "name": "opencode-statusline-powerline",
   "version": "0.1.0",
-  "description": "Tokyo Night powerline status line for OpenCode's TUI — geminiStatusline styling with the live metrics @rashidrazak/opencode-status-line presents",
+  "description": "Tokyo Night powerline status line for OpenCode's TUI — powerlevel10k-style segments with the live metrics @rashidrazak/opencode-status-line presents",
   "type": "module",
   "license": "MIT",
   "repository": {

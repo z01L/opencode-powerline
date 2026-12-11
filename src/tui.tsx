@@ -8,8 +8,9 @@
  *   Right, local model (rashidrazak's metrics):
  *           [sub-agents] [shells] [speed] [context] [cache] [cost]
  *   Right, paid model (geminiStatusline's quota face):
- *           [sub-agents] [context] [tokens] [5h in full] [7d compact] [cost]
- *           — the month takes the week's seat when it is the one at risk
+ *           [sub-agents] [context] [tokens] [5h] [7d] [30d] [cost]
+ *           — all three windows always on the line, each carrying its reset
+ *             countdown and remaining share
  *
  * A lean rewrite of the upstream plugin: the estimation maths and the host
  * reads that matter, without the configuration system, palette indirection,
@@ -90,14 +91,11 @@ import {
   shellsLabel,
   tokenTotal,
   remainingShare,
-  periodShare,
-  planSeats,
   truncate,
   latestWindow,
   descendants,
   type ModelRef,
   type PlanWindow,
-  type QuotaDetail,
   type SessionRow,
   type TokenRecord,
   type WindowRow,
@@ -246,8 +244,6 @@ interface QuotaMeter {
   accent: string
   /** Share of the window still available, 0–100. */
   remaining: number
-  /** Share of the window's own period still to run, when the reset is known. */
-  period: number | undefined
   resetsAt: number | undefined
 }
 
@@ -260,12 +256,10 @@ interface Level {
   cache?: boolean
   shells?: boolean
   model?: boolean
-  /** The quota █░ bars on the one window drawn in full. */
-  quotaBars?: boolean
-  /** The quota reset countdowns on the one window drawn in full. */
+  /** The reset countdowns on the quota windows. */
   quotaReset?: boolean
-  /** The second quota window, once one segment too many. */
-  quotaSecond?: boolean
+  /** The 30d window, once one segment too many. */
+  quotaMonthly?: boolean
   /** The workspace budget. */
   budget?: boolean
   /** The per-agent elapsed figures; the work glyphs stay. */
@@ -276,31 +270,27 @@ interface Level {
 
 /**
  * Progressive compaction, geminiStatusline's approach: when the line would
- * overflow the pane, whole features move out until it fits — the decorative
- * bars first, then the sub-agents' elapsed figures, then token counts, then
- * left truncation, then the quiet segments, and the model and the fleet's
- * count last.
+ * overflow the pane, whole features move out until it fits — the budget
+ * reading first, then the speed gauge, the sub-agents' elapsed figures, the
+ * token counts, the quota countdown and the month, then left truncation,
+ * then the quiet segments, and the model and the fleet's count last.
  */
 const LEVELS: Level[] = [
   {},
-  { quotaBars: false },
-  { quotaBars: false, budget: false },
-  { quotaBars: false, budget: false, gauge: false },
+  { budget: false },
+  { budget: false, gauge: false },
   {
-    quotaBars: false,
     budget: false,
     gauge: false,
     agentTimes: false,
   },
   {
-    quotaBars: false,
     budget: false,
     gauge: false,
     agentTimes: false,
     tokens: false,
   },
   {
-    quotaBars: false,
     budget: false,
     gauge: false,
     agentTimes: false,
@@ -308,46 +298,42 @@ const LEVELS: Level[] = [
     quotaReset: false,
   },
   {
-    quotaBars: false,
     budget: false,
     gauge: false,
     agentTimes: false,
     tokens: false,
     quotaReset: false,
-    quotaSecond: false,
+    quotaMonthly: false,
   },
   {
-    quotaBars: false,
     budget: false,
     gauge: false,
     agentTimes: false,
     tokens: false,
     quotaReset: false,
-    quotaSecond: false,
+    quotaMonthly: false,
     compactLeft: true,
     cost: false,
   },
   {
-    quotaBars: false,
     budget: false,
     gauge: false,
     agentTimes: false,
     tokens: false,
     quotaReset: false,
-    quotaSecond: false,
+    quotaMonthly: false,
     compactLeft: true,
     cost: false,
     cache: false,
     shells: false,
   },
   {
-    quotaBars: false,
     budget: false,
     gauge: false,
     agentTimes: false,
     tokens: false,
     quotaReset: false,
-    quotaSecond: false,
+    quotaMonthly: false,
     compactLeft: true,
     cost: false,
     cache: false,
@@ -1064,10 +1050,10 @@ export default Plugin.define({
     }
 
     /**
-     * The plan's quota windows, in the order geminiStatusline draws them. All
-     * three are read; which of them earn a segment is a separate question.
+     * The plan's quota windows, in the order geminiStatusline draws them.
+     * All three are read and all three earn a segment — none of them hides.
      */
-    const quotaMeters = (limits: UsageLimits | null | undefined, now: number): QuotaMeter[] => {
+    const quotaMeters = (limits: UsageLimits | null | undefined): QuotaMeter[] => {
       const go = limits?.go
       const meters: QuotaMeter[] = []
       const add = (
@@ -1085,7 +1071,6 @@ export default Plugin.define({
           icon,
           accent,
           remaining: remainingShare(meter.percent, meter.limited === true),
-          period: periodShare(window, resetsAt, now),
           resetsAt,
         })
       }
@@ -1115,33 +1100,29 @@ export default Plugin.define({
         icon: "$",
         accent: TN.green,
         remaining: remainingShare((spent / limit) * 100),
-        period: undefined,
         resetsAt: undefined,
       }
     }
 
     /**
      * One quota window, geminiStatusline's shape: the icon, the reset
-     * countdown over the window's name, a bar of what is *left*, and that
-     * share as a percentage. The share remaining picks the shade — red at
-     * 15% and under, orange at 40 — and a limited window draws as empty.
-     *
-     * Only the window drawn in full carries the countdown and the bar; a
-     * compact seat is a label and a share, because a healthy window at 100%
-     * does not deserve the cells a tight one does. The compaction flags are
-     * vetoes on the full treatment, not on the seat.
+     * countdown over the window's name, and that share as a percentage. The
+     * share remaining picks the shade — red at 15% and under, orange at 40 —
+     * and a limited window draws as empty. Every window carries its countdown
+     * (12 Dec 2026, Zol: the reset time belongs to all of them); the
+     * remaining bar gemini draws is gone, which is what pays for the third
+     * window's cells. The compaction flags are vetoes on the figures, not on
+     * the seat.
      */
     const quotaSegment = (
       meter: QuotaMeter,
-      detail: QuotaDetail,
       now: number,
       level: Level,
       bg: string,
     ): Segment => {
       const remaining = meter.remaining
-      const full = detail === "full"
       const reset =
-        full && level.quotaReset !== false && meter.resetsAt !== undefined && meter.resetsAt > now
+        level.quotaReset !== false && meter.resetsAt !== undefined && meter.resetsAt > now
           ? countdown(meter.resetsAt - now)
           : undefined
 
@@ -1164,9 +1145,6 @@ export default Plugin.define({
         parts.push(p(` ${reset}`, fg), p(`/${meter.label}`, dim))
       } else {
         parts.push(p(` ${meter.label}`, fg))
-      }
-      if (full && level.quotaBars !== false) {
-        parts.push(p(" ", fg), ...bar(remaining, 4, accent, TN.comment))
       }
       parts.push(p(` ${Math.round(remaining)}%`, accent))
       return seg(shade, parts)
@@ -1210,21 +1188,17 @@ export default Plugin.define({
       }
 
       const limits = r.quota?.limits
-      const meters = quotaMeters(limits, r.now)
+      const meters = quotaMeters(limits)
       const budget = budgetMeter(limits)
       if (budget !== undefined) meters.push(budget)
 
-      // Two seats: the 5h and whichever slow window is furthest behind, the
-      // closer one drawn in full and the other as a label and a share (see
-      // planSeats). A narrow pane gives the second seat up before it starts
-      // eating the left chain.
-      const seats = level.quotaSecond === false ? 1 : 2
-      let drawn = 0
-      for (const { entry, detail } of planSeats(meters)) {
-        if (entry.window === "budget" && level.budget === false) continue
-        if (entry.window !== "budget" && drawn >= seats) continue
-        if (entry.window !== "budget") drawn++
-        const segment = quotaSegment(entry, detail, r.now, level, next)
+      // Every window earns a seat, and every seat draws the same: the reset
+      // countdown over the window's name and the share remaining. A narrow
+      // pane gives up the month before it starts eating the left chain.
+      for (const meter of meters) {
+        if (meter.window === "budget" && level.budget === false) continue
+        if (meter.window === "monthly" && level.quotaMonthly === false) continue
+        const segment = quotaSegment(meter, r.now, level, next)
         segments.push(segment)
         next = oppositeDark(segment.bg)
       }
@@ -1240,7 +1214,8 @@ export default Plugin.define({
     }
 
     /**
-     * The sub-agents at work: the fleet's count, then one chip per agent — its
+     * The sub-agents at work: the users glyph, a mid-height dot and the
+     * fleet's count, then one chip per agent — its
      * elapsed time, drawn on the theme's agent purple while it streams and as
      * dim figures on the segment's own shade while it is parked in a tool
      * call. The badge is the theme's own "agent" treatment (the left chain's
@@ -1255,7 +1230,7 @@ export default Plugin.define({
     const agentParts = (r: Readings, level: Level): Part[] | undefined => {
       const fleet = r.fleet
       if (level.agents === false || fleet === undefined) return undefined
-      const parts: Part[] = [p(ICON_FLEET, TN.purple), p(String(fleet.count), TN.fg)]
+      const parts: Part[] = [p(ICON_FLEET, TN.purple), p("·", TN.comment), p(String(fleet.count), TN.fg)]
       if (level.agentTimes === false) return parts
       const shown = fleet.agents.slice(0, AGENT_SHOWN)
       for (const agent of shown) {

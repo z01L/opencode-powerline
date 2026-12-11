@@ -13,8 +13,8 @@ It merges two things:
   models, where tok/s and context pressure are the numbers that matter.
 - **The quota readings geminiStatusline shows** — when the model bills per
   token, the right side swaps speed and cache for session tokens and the
-  plan's remaining quota, the window closest to running dry drawn in full and
-  the rest reduced to a label.
+  plan's remaining quota: all three windows — 5h, 7d and 30d — always on the
+  line, each with its reset countdown and remaining share.
 
 ```
  Left (gemini's chain):            Right (the metrics):
@@ -25,7 +25,7 @@ The right side has two faces, picked by what the model costs:
 
 ```
  local / free model:  [fleet] [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost]
- paid model:          [fleet] [ctx] [⇡ in ⇣ out] [ 4h54m/5h ████ 98%] [ 7d 100%] [$cost]
+ paid model:          [fleet] [ctx] [⇡ in ⇣ out] [ 4h54m/5h 98%] [ 3.3d/7d 100%] [ 29.9d/30d 100%] [$cost]
 ```
 
 ## Layout
@@ -34,7 +34,7 @@ The right side has two faces, picked by what the model costs:
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model (with `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
 | **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
-| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), two plan quota windows — the tightest in full (countdown, bar, share), the other as label + share — cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
+| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, 30d), each as countdown + label + share — cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
 
 The readings that swing in and out — the sub-agent fleet (agents spawning and
 finishing), shells (starting or stopping) and speed (its gauge and figures
@@ -42,7 +42,7 @@ appearing and resting) — sit at the start of the right section on purpose. In
 a right-anchored chain a width change shifts only the segments to its left, so
 pinned to the front their flux is absorbed by the empty gap and the stable
 segments never move. The paid chain follows the same rule: the fleet, then the
-context and token figures, then the quota countdowns, with cost holding the
+context and token figures, then the quota windows, with cost holding the
 tail.
 
 The uncommitted-change counts live in the left git segment (gemini's
@@ -51,29 +51,20 @@ are not shown: OpenCode's VCS API exposes the branch and file changes, but
 not upstream tracking — and reading them would mean spawning `git`, which
 this plugin never does.
 
-Quota cells follow the binding constraint. Two windows earn a seat, never
-three: the 5h always, because it is the window a session actually hits, plus
-the slow window furthest behind — the month when it has under a fifth left or
-is burning faster than its own clock, the week otherwise. Then the detail
-tiers: the seat closest to running dry is drawn in full (countdown, bar and
-share), while the other is a label and a share, because a window at 100% for
-the next fortnight does not deserve the cells a tight one does. In practice
-that is `⟳ 4h54m/5h ████ 98% [7d 100%]` while nothing is wrong, and the week
-or month upgrades to the full treatment the moment it starts to slip.
-
-"Behind its clock" is the pace reading: each window ships a reset time and the
-windows are 5h, 7d and 30d long, so the share of a period still to run is one
-subtraction. 40% left with 60% of the period to run is healthy; the same 40%
-with 20% to run is not — and a month at 19% left with a day to run stays quiet
-on pace, only surfacing by the hard floor. A calendar month overruns the
-30-day assumption and clamps at "just reset", which never counts as behind.
+Every window earns a seat: the 5h, the 7d and the 30d are all on the line,
+whatever their share — no window hides behind another (12 Dec 2026). Each
+draws the same shape — the reset countdown over the window's name, and the
+share remaining — `⟳ 4h54m/5h 98% [3.3d/7d 100%] [29.9d/30d 64%]`. The
+remaining bar gemini draws is gone, which is what pays for the third window's
+cells; a narrow pane still gives up the countdowns, and then the month,
+before it starts eating the left chain.
 
 Threshold colours follow geminiStatusline: the context segment is surface
 below 50%, orange from 50%, red from 80; speed figures are green ≥ 50 tok/s,
 yellow ≥ 20, red below. The quota segments use gemini's bands on what is
 *left*, not what is spent: red at 15% and under, orange at 40 and under, and
-otherwise the window's accent (purple 5h, cyan 7d, yellow 30d) with a
-coloured bar. A window the plan has marked limited draws empty and red.
+otherwise the window's accent (purple 5h, cyan 7d, yellow 30d). A window the
+plan has marked limited counts as empty and draws red at 0%.
 
 Compaction is sticky, not re-chosen from scratch on every paint: the level on
 screen keeps its place while it fits, drops only when the pane forces it, and
@@ -84,10 +75,11 @@ would flicker between layouts.
 ### Sub-agents
 
 Running sub-agents get one segment at the front of the right chain — a users
-glyph, the fleet's count, then one chip per agent carrying its elapsed time:
+glyph, a mid-height dot, the fleet's count, then one chip per agent carrying
+its elapsed time:
 
 ```
-[2 41s 60s]   two agents: the first streaming, the second parked in a tool call
+[·2 41s 60s]   two agents: the first streaming, the second parked in a tool call
 ```
 
 The chip is the liveness reading. An agent streaming this instant carries the
@@ -116,14 +108,14 @@ not answer it.
 Spawn order fixes each chip's place, so the shape can be read across paints,
 and past three agents the count still says how many are running while the three
 longest-running — the ones the turn is waiting on — keep their chips:
-`5 120s 41s 9s+2`.
+`·5 120s 41s 9s+2`.
 
 The segment sits in front of the context window for the same reason shells and
 speed do — it swings in and out as agents spawn and finish, and in a
 right-anchored chain only the front has the gap to absorb that flux. Its dark
 shade is picked from whatever segment follows it, so the alternation holds
 whichever readings are on screen. A narrow pane drops the chips first, leaving
-the bare count, having given up the decorative bars and the gauge already; the
+the bare count, having given up the budget reading and the gauge already; the
 count is the last thing to leave, with the model.
 
 ### Paid or local?

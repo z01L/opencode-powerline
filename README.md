@@ -4,9 +4,8 @@ A Tokyo Night **powerline** status line for [OpenCode](https://opencode.ai) v2's
 
 It merges two things:
 
-- **The look of [`~/git/geminiStatusline`](../geminiStatusline)** — Powerlevel10k-style
-  segments with background colours, `` arrows, Nerd Font icons, and the
-  same Tokyo Night palette.
+- **The look of a powerline chain** — segments with background colours,
+  powerline arrows, Nerd Font icons, and the Tokyo Night palette.
 - **The information [`@rashidrazak/opencode-status-line`](https://github.com/rashidrazak/opencode-status-line)
   presents** — context window, cache, streaming speed, cost, uncommitted
   changes, running shells and running sub-agents. Useful when running local
@@ -173,12 +172,13 @@ public holidays) stay quiet here.
 
 ## Install
 
-Requires OpenCode v2. The plugin is CLI-only, so it is loaded from
-`~/.config/opencode/cli.json`:
+Requires OpenCode v2, a Nerd Font, and a dark terminal — the theme is drawn
+for a Tokyo Night-style background. The plugin is CLI-only: clone this repo
+anywhere and point `~/.config/opencode/cli.json` at the clone:
 
 ```json
 {
-  "plugins": ["-opencode.prompt.footer", "/Users/zollim/_git/opencodeStatusLine"]
+  "plugins": ["-opencode.prompt.footer", "/path/to/opencode-statusline-powerline"]
 }
 ```
 
@@ -260,4 +260,4 @@ the μ average.
 ## Credits
 
 - Estimation approach and host-API patterns: [@rashidrazak/opencode-status-line](https://github.com/rashidrazak/opencode-status-line) (MIT).
-- Theme, powerline geometry and compaction approach: `~/git/geminiStatusline` (personal project).
+- Theme, powerline geometry and compaction approach: `geminiStatusline`, the author's unpublished powerline status line.

@@ -15,6 +15,14 @@ export function money(value: number): string {
   return `$${value.toFixed(2)}`
 }
 
+/** `17:00` — a wall-clock time in the viewer's own zone, zero-padded. */
+export function clock(ms: number): string {
+  const date = new Date(ms)
+  const hours = String(date.getHours()).padStart(2, "0")
+  const minutes = String(date.getMinutes()).padStart(2, "0")
+  return `${hours}:${minutes}`
+}
+
 /** `4h`, `4.9h`, `3.3d` — one decimal past the unit, as geminiStatusline draws it. */
 function tenths(value: number, unit: string): string {
   if (value % 10 === 0) return `${value / 10}${unit}`

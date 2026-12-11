@@ -4,6 +4,7 @@
  * OpenCode's TUI.
  *
  *   Left  (geminiStatusline's chain):        [agent] [model] [folder] [git branch + changes]
+ *                                             — a rate-shifted model carries ▲2× / ▼50% →17:00
  *   Right, local model (rashidrazak's metrics):
  *           [sub-agents] [shells] [speed] [context] [cache] [cost]
  *   Right, paid model (geminiStatusline's quota face):
@@ -76,9 +77,12 @@ import {
   type Meter,
   type DeltaSource,
 } from "./meter.ts"
+import { rateReading, type RateReading } from "./rate.ts"
+import { refreshRatePolicies } from "./rate-sync.ts"
 import {
   compact,
   money,
+  clock,
   countdown,
   elapsed,
   contextUsed,
@@ -371,6 +375,8 @@ interface Readings {
   fleet: FleetReading | undefined
   /** The model bills per token: the right chain reads quota, not speed. */
   paid: boolean
+  /** The model's rate is shifted right now, and when that window closes. */
+  rate: RateReading | undefined
   /** The session's cumulative tokens — what a paid model has billed. */
   tokens: TokenRecord | undefined
   quota: QuotaReading | undefined
@@ -379,6 +385,10 @@ interface Readings {
 export default Plugin.define({
   id: "opencode-statusline-powerline",
   setup(context) {
+    // Rate schedules come from the cached catalogue; a stale copy is used
+    // while the fortnightly refresh runs in the background, off the paint path.
+    refreshRatePolicies()
+
     const meters = sharedMeters()
     const [version, setVersion] = createSignal(0, { equals: false })
     const bump = () => setVersion((value) => value + 1)
@@ -905,12 +915,22 @@ export default Plugin.define({
       }
 
       if (level.model !== false && r.modelName !== undefined) {
-        segments.push(
-          seg(TN.surface, [
-            p(ICON_MODEL, TN.purple),
-            p(` ${truncate(r.modelName, level.compactLeft ? 12 : 22)}`, TN.fg),
-          ]),
-        )
+        const parts: Part[] = [
+          p(ICON_MODEL, TN.purple),
+          p(` ${truncate(r.modelName, level.compactLeft ? 12 : 22)}`, TN.fg),
+        ]
+        if (r.rate !== undefined) {
+          const reading = r.rate
+          const discount = reading.kind === "discount"
+          const label = discount
+            ? `▼${Math.max(1, Math.round((1 - reading.factor) * 100))}%`
+            : `▲${reading.factor}×`
+          parts.push(p(` ${label}`, discount ? TN.green : TN.orange))
+          // The countdown is the first thing the segment gives up; the
+          // multiplier itself stays while the model has room to draw.
+          if (level.compactLeft !== true) parts.push(p(` →${clock(reading.endsAt)}`, TN.comment))
+        }
+        segments.push(seg(TN.surface, parts))
       }
 
       const directory = r.location.directory
@@ -1303,6 +1323,7 @@ export default Plugin.define({
         now,
         fleet: fleetOf(sessionID, now),
         paid: billsPerToken(modelRef, info, session),
+        rate: rateReading(modelRef?.providerID, modelRef?.id, now),
         tokens: session?.tokens,
         quota: quotaReadingFor(location, now),
       }

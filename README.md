@@ -32,7 +32,7 @@ The right side has two faces, picked by what the model costs:
 
 | Side | Segments | Source |
 |------|----------|--------|
-| **Left** | agent (when the session record carries one), model, folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
+| **Left** | agent (when the session record carries one), model (with `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | geminiStatusline's chain, sourced from OpenCode's host APIs |
 | **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
 | **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), two plan quota windows — the tightest in full (countdown, bar, share), the other as label + share — cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
 
@@ -146,6 +146,38 @@ the numbers on screen and retries a beat later, rather than blanking the
 segments until it lands. The quota is cached once per workspace, not per
 path, so a session whose location shifts mid-turn cannot land on a cold cache
 entry and drop the windows for a frame.
+
+### Peak and off-peak pricing
+
+OpenCode Go doubles the token price of its DeepSeek models from 01:00–04:00
+and 06:00–10:00 UTC, Monday to Friday. A session inside a rate window carries
+the shift after the model's name, plus the local wall-clock time the rate
+returns to base while there is room for it — the countdown is the first thing
+a narrow pane gives up. A surcharge draws `▲2×` in the warning orange; a
+discount draws `▼50%` in green. The badge travels with the model, so a
+flat-priced Go model never claims a multiplier it does not have.
+
+The schedules come from models.dev's model metadata rather than from the
+host: `client`'s model list flattens `cost` to a plain price and drops the
+`cost.multipliers` the catalogue uses to describe time-based rates. The line
+fetches only Go's provider document (64 KB) instead of the 13 MB full
+catalogue, caches it whole for two weeks under
+`~/.cache/opencode/statusline-rates.json`, and keeps painting from the stale
+copy while the refresh runs in the background. A built-in copy of the Go
+schedule covers the first frame before the cache or the network answers. A
+per-model TOML is smaller still, but one file describes one model: finding
+every rate-shifted Go model that way would take a directory listing and a
+request per model, where one provider document answers for all of them,
+including anything added or repriced since the last fetch.
+
+Both directions are read the same way: a factor above 1 is a surcharge, a
+factor below 1 an off-peak discount, so a new discount on another Go model
+needs no code change. Only clauses the evaluator fully understands become a
+badge — UTC days, hour windows, and a numeric factor. Open-ended bounds mean
+the rest of the day, matching the catalogue's shorthand. Holiday, date,
+context-size and service-tier rules are skipped rather than guessed, which
+is why the direct `deepseek` entries (whose peak window excludes Chinese
+public holidays) stay quiet here.
 
 ## Install
 

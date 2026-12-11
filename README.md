@@ -134,15 +134,19 @@ count is the last thing to leave, with the model.
 
 ### Paid or local?
 
-The switch is the catalogue price. A model the host lists with a per-token
-cost (or a session that has already spent money against one) is paid and gets
-the quota face; anything else — a local runtime, a free tier, a flat-rate
-plan — keeps the speed and cache readings. Provider IDs that name a local
-runtime (`ollama`, `omlx`, `lmstudio`, `llamacpp`, `vllm`, `mlx`, …) are
-never treated as paid. The quota read itself is cached for a minute and
-re-asked after each turn, so it never sits on the paint path; a host without
-the quota surface, or a workspace with no plan, simply shows no quota
-segments.
+The switch is the catalogue price, with a third signal for subscription
+credentials. A model the host lists with a per-token cost (or a session that
+has already spent money against one) is paid and gets the quota face. An
+OAuth credential is the case that needs the third: the host lists the model
+with no per-token price and the session never accrues dollars, so price alone
+would call it local — but if the workspace reports live plan windows, a
+non-local model draws the paid face after all, because the windows are the
+reading that matters there. A local runtime never flips: provider IDs that
+name one (`ollama`, `omlx`, `lmstudio`, `llamacpp`, `vllm`, `mlx`, …) keep the
+speed and cache readings whatever the workspace reports. The quota read
+itself is cached for a minute and re-asked after each turn, so it never sits
+on the paint path; a host without the quota surface, or a workspace with no
+plan, simply shows no quota segments.
 
 Neither face is allowed to flicker. The catalogue empties for a frame while
 it reloads and `credential.updated` fires around plan and token changes, so

@@ -5,7 +5,9 @@ A Tokyo Night **powerline** status line for [OpenCode](https://opencode.ai) v2's
 It merges two things:
 
 - **The look of a powerline chain** — segments with background colours,
-  powerline arrows, Nerd Font icons, and the Tokyo Night palette.
+  powerline arrows, Nerd Font icons, and the Tokyo Night palette, in the
+  segment style [powerlevel10k](https://github.com/romkatv/powerlevel10k)
+  made familiar;
 - **The information [`@rashidrazak/opencode-status-line`](https://github.com/rashidrazak/opencode-status-line)
   presents** — context window, cache, streaming speed, cost, uncommitted
   changes, running shells and running sub-agents. Useful when running local
@@ -26,6 +28,19 @@ The right side has two faces, picked by what the model costs:
  local / free model:  [fleet] [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost]
  paid model:          [fleet] [ctx] [⇡ in ⇣ out] [ 4h54m/5h 98%] [ 3.3d/7d 100%] [ 29.9d/30d 100%] [$cost]
 ```
+
+## What it looks like
+
+Captured live at 255 columns. The local face while a model streams — the speed
+gauge and figure light up green, then context and cache follow:
+
+![The local-model face: speed gauge, context and cache segments](assets/statusline-local.png)
+
+The paid face: session tokens in and out, then all three quota windows with
+their reset countdowns and remaining share — the 7d window here has 3% left,
+so it draws red:
+
+![The paid-model face: tokens and three quota windows](assets/statusline-paid.png)
 
 ## Layout
 
@@ -172,9 +187,18 @@ public holidays) stay quiet here.
 
 ## Install
 
-Requires OpenCode v2, a Nerd Font, and a dark terminal — the theme is drawn
-for a Tokyo Night-style background. The plugin is CLI-only: clone this repo
-anywhere and point `~/.config/opencode/cli.json` at the clone:
+### Requirements
+
+- **OpenCode v2** — the plugin targets the v2 TUI's plugin API and renders in
+  its `app` slot.
+- **A Nerd Font as your terminal font** — MesloLGS NF, JetBrainsMono Nerd
+  Font, or any other patched font. Without one the powerline arrows and the
+  segment icons draw as empty boxes.
+- **A dark terminal** — the palette is Tokyo Night; any dark background works,
+  but the colours are tuned for it.
+
+The plugin is CLI-only: clone this repo anywhere and point
+`~/.config/opencode/cli.json` at the clone:
 
 ```json
 {
@@ -260,4 +284,5 @@ the μ average.
 ## Credits
 
 - Estimation approach and host-API patterns: [@rashidrazak/opencode-status-line](https://github.com/rashidrazak/opencode-status-line) (MIT).
+- Powerline segment style and arrows: [powerlevel10k](https://github.com/romkatv/powerlevel10k) (MIT), the chain the whole right side is shaped after.
 - Theme, powerline geometry and compaction approach: `geminiStatusline`, the author's unpublished powerline status line.

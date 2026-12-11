@@ -153,6 +153,26 @@ segments until it lands. The quota is cached once per workspace, not per
 path, so a session whose location shifts mid-turn cannot land on a cold cache
 entry and drop the windows for a frame.
 
+### Subscription sign-ins
+
+Models behind a provider subscription draw the local face, and that is by
+design. Sign in to OpenAI with a ChatGPT account and the host lists its
+models with no per-token price — a subscription credential declares none —
+and a session against them never accrues dollars. The price switch reads
+local, and speed, context and cache are the readings a flat-rate session
+can honestly report.
+
+It is not a missing feature. OpenCode's quota surface
+(`client.experimental.usage.limits`) covers the OpenCode Go plan's windows
+and the Console workspace's budgets — that is the whole of it. Provider-side
+subscription usage, your ChatGPT plan's limits for instance, is not exposed
+as a readable surface in v2.5; the only trace of it is an event the host
+fires when the provider rejects a request for exceeding those limits. There
+are no numbers for a quota face to draw on a subscription session, and
+drawing the Go plan's windows under one would report a different plan's
+quota as this session's. So a subscription model keeps the local face until
+the host grows a quota surface of its own.
+
 ### Peak and off-peak pricing
 
 OpenCode Go doubles the token price of its DeepSeek models from 01:00–04:00

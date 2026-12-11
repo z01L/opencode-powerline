@@ -672,24 +672,7 @@ export default Plugin.define({
     /** The last confident price reading per model: the catalogue blinks, the verdict does not. */
     const billed = new Map<string, boolean>()
 
-    /** Whether the workspace reports live plan windows: go meters or budgets. */
-    const hasPlanWindows = (limits: UsageLimits | null | undefined): boolean => {
-      if (limits === null || limits === undefined) return false
-      const go = limits.go
-      if (go !== undefined) {
-        if (go.rolling !== undefined || go.weekly !== undefined || go.monthly !== undefined) return true
-      }
-      return Array.isArray(limits.budgets) && limits.budgets.length > 0
-    }
-
-    /**
-     * The price reading itself, from whatever the catalogue said this paint.
-     * Three signals, in order of proof: money already spent on the session;
-     * the catalogue's declared per-token price; and — for a subscription
-     * credential, where the host declares no price and the session never
-     * accrues dollars — the workspace's live plan windows. Only a non-local
-     * model reaches the third, so a runtime served here never flips.
-     */
+    /** The price reading itself, from whatever the catalogue said this paint. */
     const priced = (
       model: ModelRef | undefined,
       info: CatalogEntry | undefined,
@@ -706,17 +689,15 @@ export default Plugin.define({
         if ((tier.cache_read ?? 0) > 0 || (tier.cache_write ?? 0) > 0) return true
         if ((tier.cache?.read ?? 0) > 0 || (tier.cache?.write ?? 0) > 0) return true
       }
-      return hasPlanWindows(quota?.limits)
+      return false
     }
 
     /**
      * Whether the model bills per token — the switch between the two right
      * chains. Money already spent on the session is proof; otherwise the
-     * catalogue's price, and failing both the workspace's live plan windows
-     * (the subscription case, inside `priced`). A local runtime declares no
-     * price (and is named as one), so a served-here model answers no and
-     * keeps the speed and cache readings, where a paid one answers yes and
-     * reads quota.
+     * catalogue's price is the signal. A local runtime declares no price
+     * (and is named as one), so a served-here model answers no and keeps the
+     * speed and cache readings, where a paid one answers yes and reads quota.
      *
      * The catalogue is briefly empty while it reloads (`model.updated` and
      * `provider.updated` fire around a refresh), and swapping the whole right

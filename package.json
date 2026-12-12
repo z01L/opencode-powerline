@@ -1,12 +1,12 @@
 {
-  "name": "opencode-statusline-powerline",
+  "name": "opencode-powerline",
   "version": "0.1.0",
   "description": "Tokyo Night powerline status line for OpenCode's TUI — powerlevel10k-style segments with the live metrics @rashidrazak/opencode-status-line presents",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/z01L/opencode-statusline-powerline.git"
+    "url": "git+https://github.com/z01L/opencode-powerline.git"
   },
   "keywords": [
     "opencode",

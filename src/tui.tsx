@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 /**
- * opencode-statusline-powerline — a Tokyo Night powerline status line for
+ * opencode-powerline — a Tokyo Night powerline status line for
  * OpenCode's TUI.
  *
  *   Left  (the chain):                       [agent] [model] [folder] [git branch + changes]
@@ -126,7 +126,7 @@ const QUOTA_REFRESH_MS = 60_000
  * readings, high-water marks and calibration — must survive the reload so
  * the line keeps painting instead of going dark mid-turn.
  */
-const METERS_KEY = "__opencodeStatusLinePowerlineMeters"
+const METERS_KEY = "__opencodePowerlineMeters"
 
 const sharedMeters = (): Map<string, Meter> => {
   const shared = globalThis as Record<string, unknown>
@@ -369,7 +369,7 @@ interface Readings {
 }
 
 export default Plugin.define({
-  id: "opencode-statusline-powerline",
+  id: "opencode-powerline",
   setup(context) {
     // Rate schedules come from the cached catalogue; a stale copy is used
     // while the fortnightly refresh runs in the background, off the paint path.
@@ -416,7 +416,7 @@ export default Plugin.define({
       try {
         handler(event)
       } catch (error) {
-        console.warn("opencode-statusline-powerline: handler failed", error)
+        console.warn("opencode-powerline: handler failed", error)
       }
     }
 
@@ -1368,7 +1368,7 @@ export default Plugin.define({
           last = { sessionID, parts }
           return parts
         } catch (error) {
-          console.warn("opencode-statusline-powerline: build failed", error)
+          console.warn("opencode-powerline: build failed", error)
           return last !== undefined && last.sessionID === sessionID ? last.parts : EMPTY
         }
       })

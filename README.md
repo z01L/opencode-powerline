@@ -1,4 +1,4 @@
-# opencode-statusline-powerline
+# opencode-powerline
 
 A Tokyo Night **powerline** status line for [OpenCode](https://opencode.ai) v2's TUI.
 
@@ -222,7 +222,7 @@ The plugin is CLI-only: clone this repo anywhere and point
 
 ```json
 {
-  "plugins": ["-opencode.prompt.footer", "/path/to/opencode-statusline-powerline"]
+  "plugins": ["-opencode.prompt.footer", "/path/to/opencode-powerline"]
 }
 ```
 

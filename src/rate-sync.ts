@@ -108,7 +108,7 @@ async function refresh(): Promise<void> {
     useRatePolicies(policies)
     writeCache({ v: CACHE_VERSION, fetchedAt: Date.now(), provider })
   } catch (error) {
-    console.warn("opencode-statusline-powerline: rate catalogue refresh failed", error)
+    console.warn("opencode-powerline: rate catalogue refresh failed", error)
   }
 }
 

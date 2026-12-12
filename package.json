@@ -4,6 +4,9 @@
   "description": "Tokyo Night powerline status line for OpenCode's TUI — powerlevel10k-style segments with the live metrics @rashidrazak/opencode-status-line presents",
   "type": "module",
   "license": "MIT",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/z01L/opencode-powerline.git"
@@ -25,5 +28,9 @@
     "@opentui/core": ">=0.5.10",
     "@opentui/solid": ">=0.5.10",
     "solid-js": ">=1.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
   }
 }

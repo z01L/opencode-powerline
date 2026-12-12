@@ -585,7 +585,10 @@ export default Plugin.define({
     /** The working branch, from the host's cached VCS info. */
     const branchOf = (location: SessionLocation): string | undefined => {
       try {
-        const vcs = context.data.location.vcs?.info?.(location) as
+        const ref = location.directory
+          ? { directory: location.directory, workspaceID: location.workspaceID }
+          : undefined
+        const vcs = context.data.location.vcs?.info?.(ref) as
           | { branch?: { current?: string } | string }
           | undefined
         if (vcs === undefined) return undefined

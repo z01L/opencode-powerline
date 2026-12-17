@@ -10,7 +10,11 @@
  *   Right, paid model (the quota face):
  *           [sub-agents] [context] [tokens] [5h] [7d] [30d] [cost]
  *           — all three windows always on the line, each carrying its reset
- *             countdown and remaining share
+ *             countdown and remaining share. Each reading belongs to the
+ *             spend it measures: the windows only for a session on the Go
+ *             plan, the budget for one on OpenCode's billing with no window
+ *             on the line, and a metered session on a provider brought by
+ *             key draws the tokens and the cost alone.
  *
  * A lean rewrite of the upstream plugin: the estimation maths and the host
  * reads that matter, without the configuration system, palette indirection,
@@ -359,8 +363,22 @@ interface Readings {
   now: number
   /** The sub-agents at work under this session, when any are running. */
   fleet: FleetReading | undefined
-  /** The model bills per token: the right chain reads quota, not speed. */
+  /** The model bills per token: the right chain reads quota and cost, not speed. */
   paid: boolean
+  /**
+   * The spend runs through OpenCode's own billing — the Console catalog or
+   * the Go plan — so the workspace's budget is this session's reading. A
+   * metered session on a provider brought by key never goes through the
+   * workspace, and the budget is not its reading.
+   */
+  onPlan: boolean
+  /**
+   * The spend draws on the Go plan's allowance, so the plan's quota windows
+   * are this session's reading. Any other provider — the Console catalog, a
+   * key brought to it — bills differently, and the windows are another
+   * plan's allowance.
+   */
+  onGoPlan: boolean
   /** The model's rate is shifted right now, and when that window closes. */
   rate: RateReading | undefined
   /** The session's cumulative tokens — what a paid model has billed. */
@@ -671,6 +689,28 @@ export default Plugin.define({
     /** Provider IDs that name a runtime serving models from this machine. */
     const LOCAL_PROVIDERS =
       /^(ollama|omlx|lm-?studio|llama[-.]?cpp|llamafile|vllm|mlx|localai|kobold(cpp)?|tabby|jan)$/i
+
+    /**
+     * The Go plan's provider: its sessions draw on the plan's allowance.
+     */
+    const GO_PLAN_PROVIDER = "opencode-go"
+
+    /**
+     * The provider IDs that carry OpenCode's own billing: the Console
+     * catalog and the Go plan. Spend through them is the account's, and the
+     * workspace's policies — the budget — are the reading of it. Every
+     * other provider is brought by key and bills per token directly against
+     * that provider, never through the workspace.
+     */
+    const PLAN_PROVIDERS = new Set(["opencode", GO_PLAN_PROVIDER])
+
+    /** Whether a model's spend runs through OpenCode's own billing. */
+    const onPlan = (model: ModelRef | undefined): boolean =>
+      typeof model?.providerID === "string" && PLAN_PROVIDERS.has(model.providerID)
+
+    /** Whether a model's spend draws on the Go plan's allowance. */
+    const onGoPlan = (model: ModelRef | undefined): boolean =>
+      model?.providerID === GO_PLAN_PROVIDER
 
     /** The last confident price reading per model: the catalogue blinks, the verdict does not. */
     const billed = new Map<string, boolean>()
@@ -1085,12 +1125,11 @@ export default Plugin.define({
 
     /**
      * A pay-as-you-go budget, for workspaces that fund tokens that way
-     * instead of by plan window: `$spent/$limit` and the share left. Only
-     * read when the plan has no windows of its own, so one meter never
-     * speaks for two.
+     * instead of by plan window: `$spent/$limit` and the share left. The
+     * caller offers it only when no Go window is on the line, so one meter
+     * never speaks for two.
      */
     const budgetMeter = (limits: UsageLimits | null | undefined): QuotaMeter | undefined => {
-      if (limits?.go !== undefined) return undefined
       const budgets = limits?.budgets ?? []
       const budget = budgets.find((entry) => entry.picked === true) ?? budgets[0]
       if (budget === undefined) return undefined
@@ -1156,9 +1195,12 @@ export default Plugin.define({
     /**
      * The right chain for a model that bills per token: the context window,
      * what the session has spent, and the plan's remaining quota with its
-     * reset countdowns — the paid right side, for OpenCode. Cost
-     * keeps the tail, where the figures in flux cannot shift it, and the gap
-     * absorbs the rest.
+     * reset countdowns — the paid right side, for OpenCode. Each quota
+     * reading belongs to the spend it measures: the Go windows only for a
+     * session on the plan, the budget for a session on OpenCode's billing
+     * with no window on the line, and a metered session on a provider
+     * brought by key carries its cost alone. Cost keeps the tail, where the
+     * figures in flux cannot shift it, and the gap absorbs the rest.
      */
     const paidChain = (r: Readings, level: Level): Segment[] => {
       const segments: Segment[] = [contextSegment(r, level)]
@@ -1191,8 +1233,16 @@ export default Plugin.define({
       }
 
       const limits = r.quota?.limits
-      const meters = quotaMeters(limits)
-      const budget = budgetMeter(limits)
+      // Each reading belongs to the spend it measures: the Go windows meter
+      // the plan's allowance, so only a session on the Go plan draws on them;
+      // the workspace budget is the reading of Console spend, and stands in
+      // when no window is on the line. A metered session on a provider
+      // brought by key is billed by that provider directly and never goes
+      // through the workspace: neither reading is its, and drawing them
+      // beside the cost would report another plan's allowance as this
+      // session's.
+      const meters = r.onGoPlan ? quotaMeters(limits) : []
+      const budget = r.onPlan && meters.length === 0 ? budgetMeter(limits) : undefined
       if (budget !== undefined) meters.push(budget)
 
       // Every window earns a seat, and every seat draws the same: the reset
@@ -1301,6 +1351,8 @@ export default Plugin.define({
         now,
         fleet: fleetOf(sessionID, now),
         paid: billsPerToken(modelRef, info, session),
+        onPlan: onPlan(modelRef),
+        onGoPlan: onGoPlan(modelRef),
         rate: rateReading(modelRef?.providerID, modelRef?.id, now),
         tokens: session?.tokens,
         quota: quotaReadingFor(location, now),

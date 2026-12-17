@@ -15,7 +15,9 @@ It merges two things:
 - **The plan quota and spend readings** — when the model bills per
   token, the right side swaps speed and cache for session tokens and the
   plan's remaining quota: all three windows — 5h, 7d and 30d — always on the
-  line, each with its reset countdown and remaining share.
+  line, each with its reset countdown and remaining share. A metered session
+  on a provider brought by key shows its cost alone, since the plan's quota
+  is another plan's allowance.
 
 ```
  Left (the chain):                 Right (the metrics):
@@ -48,7 +50,7 @@ so it draws red:
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model (with `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | the powerline chain, sourced from OpenCode's host APIs |
 | **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
-| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, 30d), each as countdown + label + share — cost | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
+| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, 30d), each as countdown + label + share — cost; the quota segments only for a session that runs through OpenCode's own billing | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
 
 The readings that swing in and out — the sub-agent fleet (agents spawning and
 finishing), shells (starting or stopping) and speed (its gauge and figures
@@ -143,6 +145,18 @@ never treated as paid. The quota read itself is cached for a minute and
 re-asked after each turn, so it never sits on the paint path; a host without
 the quota surface, or a workspace with no plan, simply shows no quota
 segments.
+
+Each reading belongs to the spend it measures. The Go plan's 5h/7d/30d
+windows meter the plan's allowance, so they are drawn only for a session on
+the Go plan (`opencode-go`). The workspace's budget is the reading of spend
+through OpenCode's Console billing, and stands in when no window is on the
+line — one meter never speaks for two. A metered session on a provider
+brought by key — DeepInfra, Anthropic, any provider with your own API key —
+is billed by that provider directly at its per-token prices and never goes
+through the workspace, so its cost is the whole of its billing reading: the
+paid chain carries the context, the tokens and the cost alone, and drawing
+another plan's windows beside it would report a different plan's quota as
+this session's.
 
 Neither face is allowed to flicker. The catalogue empties for a frame while
 it reloads and `credential.updated` fires around plan and token changes, so

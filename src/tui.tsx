@@ -4,17 +4,19 @@
  * OpenCode's TUI.
  *
  *   Left  (the chain):                       [agent] [model] [folder] [git branch + changes]
- *                                             — a rate-shifted model carries ▲2× / ▼50% →17:00
+ *                                             — a model with zero data retention requested
+ *                                               carries ZDR; a rate-shifted one ▲2× / ▼50% →17:00
  *   Right, local model (rashidrazak's metrics):
  *           [sub-agents] [shells] [speed] [context] [cache] [cost]
  *   Right, paid model (the quota face):
  *           [sub-agents] [context] [tokens] [5h] [7d] [30d] [cost]
  *           — all three windows always on the line, each carrying its reset
  *             countdown and remaining share. Each reading belongs to the
- *             spend it measures: the windows only for a session on the Go
- *             plan, the budget for one on OpenCode's billing with no window
- *             on the line, and a metered session on a provider brought by
- *             key draws the tokens and the cost alone.
+ *             spend it measures: the windows only for a session on the plan
+ *             that reports them — OpenCode Go's, or CommandCode's own — the
+ *             budget for one on OpenCode's billing with no window on the
+ *             line, and a metered session on a provider brought by key draws
+ *             the tokens and the cost alone.
  *
  * A lean rewrite of the upstream plugin: the estimation maths and the host
  * reads that matter, without the configuration system, palette indirection,
@@ -84,6 +86,12 @@ import {
 } from "./meter.ts"
 import { rateReading, type RateReading } from "./rate.ts"
 import { refreshRatePolicies } from "./rate-sync.ts"
+import {
+  COMMANDCODE_PROVIDER,
+  fetchCommandCodeQuota,
+  type PlanMeter,
+  type PlanWindows,
+} from "./commandcode.ts"
 import {
   compact,
   money,
@@ -193,6 +201,8 @@ interface CatalogEntry {
   id?: string
   providerID?: string
   name?: string
+  /** The resolved request headers the host will send for this model. */
+  headers?: Record<string, unknown>
   limit?: { context?: number }
   cost?: ModelPrice | ModelPrice[]
 }
@@ -220,7 +230,10 @@ interface UsageLimits {
 }
 
 interface QuotaReading {
-  limits: UsageLimits | null
+  /** The plan's three windows, or null when the source reports none. */
+  windows: PlanWindows | null
+  /** The workspace's budgets; the host reports them, a provider does not. */
+  budgets: UsageBudget[]
   at: number
 }
 
@@ -372,17 +385,13 @@ interface Readings {
    * workspace, and the budget is not its reading.
    */
   onPlan: boolean
-  /**
-   * The spend draws on the Go plan's allowance, so the plan's quota windows
-   * are this session's reading. Any other provider — the Console catalog, a
-   * key brought to it — bills differently, and the windows are another
-   * plan's allowance.
-   */
-  onGoPlan: boolean
   /** The model's rate is shifted right now, and when that window closes. */
   rate: RateReading | undefined
+  /** The model's requests ask the provider for zero data retention. */
+  zdr: boolean
   /** The session's cumulative tokens — what a paid model has billed. */
   tokens: TokenRecord | undefined
+  /** The plan reading for this session's provider, when it has one. */
   quota: QuotaReading | undefined
 }
 
@@ -600,6 +609,27 @@ export default Plugin.define({
       return undefined
     }
 
+    /**
+     * Whether the model's resolved request headers ask the provider for zero
+     * data retention. CommandCode enables it with `x-cmd-zdr: 1`, and the
+     * host folds the provider's settings into the model entry it lists, so
+     * this reads the same header the request will carry. It is a reading of
+     * configuration, not of what the provider did with the request.
+     */
+    const zeroRetention = (info: CatalogEntry | undefined): boolean => {
+      const headers = info?.headers
+      if (headers === undefined || headers === null) return false
+      for (const [name, raw] of Object.entries(headers)) {
+        if (name.toLowerCase() !== "x-cmd-zdr") continue
+        if (typeof raw === "number") return raw !== 0
+        if (typeof raw === "boolean") return raw
+        if (typeof raw !== "string") return false
+        const value = raw.trim().toLowerCase()
+        return value !== "" && value !== "0" && value !== "false"
+      }
+      return false
+    }
+
     /** The working branch, from the host's cached VCS info. */
     const branchOf = (location: SessionLocation): string | undefined => {
       try {
@@ -708,9 +738,20 @@ export default Plugin.define({
     const onPlan = (model: ModelRef | undefined): boolean =>
       typeof model?.providerID === "string" && PLAN_PROVIDERS.has(model.providerID)
 
-    /** Whether a model's spend draws on the Go plan's allowance. */
-    const onGoPlan = (model: ModelRef | undefined): boolean =>
-      model?.providerID === GO_PLAN_PROVIDER
+    /**
+     * The two quota sources, keyed by what they measure rather than by which
+     * provider aliases them: the host's reading serves both OpenCode billing
+     * providers, while CommandCode's own billing API serves its sessions.
+     */
+    const HOST_QUOTA = "host"
+    const COMMANDCODE_QUOTA = COMMANDCODE_PROVIDER
+
+    /** Which quota source a model's provider draws on, if any. */
+    const quotaSource = (providerID: ModelRef["providerID"]): string | undefined => {
+      if (providerID === COMMANDCODE_PROVIDER) return COMMANDCODE_QUOTA
+      if (typeof providerID === "string" && PLAN_PROVIDERS.has(providerID)) return HOST_QUOTA
+      return undefined
+    }
 
     /** The last confident price reading per model: the catalogue blinks, the verdict does not. */
     const billed = new Map<string, boolean>()
@@ -764,13 +805,13 @@ export default Plugin.define({
     // ------------------------------------------------------------ plan quota
 
     /**
-     * One reading for the whole workspace — the quota windows are the
-     * account's, not the working tree's, so the cache is not keyed by path.
-     * A failed or empty read keeps the last numbers: a blank frame is worse
+     * One reading per quota source — the windows are the account's, not the
+     * working tree's, so the cache is keyed by source rather than by path. A
+     * failed or empty read keeps the last numbers: a blank frame is worse
      * than a stale one, and the window itself settles on the next turn.
      */
-    let quota: QuotaReading | undefined
-    let quotaFetching = false
+    const quotas = new Map<string, QuotaReading>()
+    const quotaFetching = new Set<string>()
 
     /** The host's quota read: one call shape, wherever the build keeps it. */
     type LimitsCall = (input?: { location?: { directory?: string } }) => Promise<unknown>
@@ -802,48 +843,77 @@ export default Plugin.define({
     }
 
     /** Keep the numbers on screen and stamp the reading so a retry waits a beat. */
-    const settleQuota = (limits: UsageLimits | null | undefined) => {
-      quota = { limits: limits ?? quota?.limits ?? null, at: Date.now() }
+    const settleQuota = (
+      source: string,
+      next: { windows: PlanWindows | null; budgets: UsageBudget[] } | undefined,
+    ) => {
+      const previous = quotas.get(source)
+      quotas.set(source, {
+        windows: next === undefined ? (previous?.windows ?? null) : next.windows,
+        budgets: next === undefined ? (previous?.budgets ?? []) : next.budgets,
+        at: Date.now(),
+      })
     }
 
-    const refreshQuota = (location: SessionLocation) => {
-      if (quotaFetching) return
-      const limits = usageLimits()
-      if (limits === undefined) {
-        settleQuota(null)
-        return
+    /** The host's plan windows and budgets, or CommandCode's own billing read. */
+    const readQuota = async (
+      source: string,
+      location: SessionLocation,
+    ): Promise<{ windows: PlanWindows | null; budgets: UsageBudget[] } | undefined> => {
+      if (source === COMMANDCODE_QUOTA) {
+        const windows = await fetchCommandCodeQuota(context.client)
+        return windows === undefined ? undefined : { windows, budgets: [] }
       }
-      quotaFetching = true
+
+      const limits = usageLimits()
+      if (limits === undefined) return { windows: null, budgets: [] }
       try {
         const input = location.directory ? { location: { directory: location.directory } } : undefined
-        void Promise.resolve(limits(input))
-          .then(
-            (result) => {
-              const data = (result as { data?: UsageLimits | null } | undefined)?.data
-              // A blank answer says nothing new: keep what the line already shows.
-              if (data !== null && data !== undefined) settleQuota(data)
-              else settleQuota(undefined)
-            },
-            () => settleQuota(undefined),
-          )
-          .finally(() => {
-            quotaFetching = false
-            bump()
-          })
+        const result = await limits(input)
+        const data = (result as { data?: UsageLimits | null } | undefined)?.data
+        // A blank answer says nothing new: keep what the line already shows.
+        if (data === null || data === undefined) return undefined
+        return { windows: data.go ?? null, budgets: data.budgets ?? [] }
       } catch {
-        quotaFetching = false
-        settleQuota(undefined)
+        return undefined
       }
     }
 
-    const quotaReadingFor = (location: SessionLocation, now: number): QuotaReading | undefined => {
-      if (quota === undefined || now - quota.at >= QUOTA_REFRESH_MS) refreshQuota(location)
-      return quota
+    const refreshQuota = (source: string, location: SessionLocation) => {
+      if (quotaFetching.has(source)) return
+      quotaFetching.add(source)
+      void readQuota(source, location)
+        .then(
+          (next) => settleQuota(source, next),
+          () => settleQuota(source, undefined),
+        )
+        .finally(() => {
+          quotaFetching.delete(source)
+          bump()
+        })
+    }
+
+    const quotaReadingFor = (
+      providerID: string | undefined,
+      location: SessionLocation,
+      now: number,
+    ): QuotaReading | undefined => {
+      const source = quotaSource(providerID)
+      if (source === undefined) return undefined
+      const reading = quotas.get(source)
+      if (reading === undefined || now - reading.at >= QUOTA_REFRESH_MS) refreshQuota(source, location)
+      // The host reports Go's windows and the Console budget in one reading;
+      // only a Go session draws on those windows, while a Console session
+      // reads the same cache for the budget alone.
+      if (source === HOST_QUOTA && providerID !== GO_PLAN_PROVIDER && reading !== undefined) {
+        return { windows: null, budgets: reading.budgets, at: reading.at }
+      }
+      return reading
     }
 
     /** A plan or credential change: re-read, but leave the numbers up meanwhile. */
     const staleQuota = () => {
-      if (quota !== undefined) quota.at = 0
+      for (const reading of quotas.values()) reading.at = 0
     }
 
     // ------------------------------------------------------- uncommitted changes
@@ -948,6 +1018,7 @@ export default Plugin.define({
           p(ICON_MODEL, TN.purple),
           p(` ${truncate(r.modelName, level.compactLeft ? 12 : 22)}`, TN.fg),
         ]
+        if (r.zdr) parts.push(p(" ZDR", TN.green))
         if (r.rate !== undefined) {
           const reading = r.rate
           const discount = reading.kind === "discount"
@@ -1093,18 +1164,18 @@ export default Plugin.define({
     }
 
     /**
-     * The plan's quota windows, 5h then 7d then 30d.
-     * All three are read and all three earn a segment — none of them hides.
+     * The plan's quota windows, 5h then 7d then 30d, from whichever source
+     * the session's provider reports. All three are read and all three earn
+     * a segment — none of them hides.
      */
-    const quotaMeters = (limits: UsageLimits | null | undefined): QuotaMeter[] => {
-      const go = limits?.go
+    const quotaMeters = (windows: PlanWindows | null | undefined): QuotaMeter[] => {
       const meters: QuotaMeter[] = []
       const add = (
         window: PlanWindow,
         label: string,
         icon: string,
         accent: string,
-        meter: UsageMeter | undefined,
+        meter: PlanMeter | undefined,
       ) => {
         if (meter === undefined || typeof meter.percent !== "number") return
         const resetsAt = typeof meter.resetsAt === "number" ? meter.resetsAt : undefined
@@ -1117,21 +1188,21 @@ export default Plugin.define({
           resetsAt,
         })
       }
-      add("rolling", "5h", ICON_CLOCK, TN.purple, go?.rolling)
-      add("weekly", "7d", ICON_CAL, TN.cyan, go?.weekly)
-      add("monthly", "30d", ICON_CAL, TN.yellow, go?.monthly)
+      add("rolling", "5h", ICON_CLOCK, TN.purple, windows?.rolling)
+      add("weekly", "7d", ICON_CAL, TN.cyan, windows?.weekly)
+      add("monthly", "30d", ICON_CAL, TN.yellow, windows?.monthly)
       return meters
     }
 
     /**
      * A pay-as-you-go budget, for workspaces that fund tokens that way
      * instead of by plan window: `$spent/$limit` and the share left. The
-     * caller offers it only when no Go window is on the line, so one meter
+     * caller offers it only when no plan window is on the line, so one meter
      * never speaks for two.
      */
-    const budgetMeter = (limits: UsageLimits | null | undefined): QuotaMeter | undefined => {
-      const budgets = limits?.budgets ?? []
-      const budget = budgets.find((entry) => entry.picked === true) ?? budgets[0]
+    const budgetMeter = (budgets: UsageBudget[] | undefined): QuotaMeter | undefined => {
+      const list = budgets ?? []
+      const budget = list.find((entry) => entry.picked === true) ?? list[0]
       if (budget === undefined) return undefined
       const limit = typeof budget.limit === "number" ? budget.limit : 0
       if (!(limit > 0)) return undefined
@@ -1195,12 +1266,13 @@ export default Plugin.define({
     /**
      * The right chain for a model that bills per token: the context window,
      * what the session has spent, and the plan's remaining quota with its
-     * reset countdowns — the paid right side, for OpenCode. Each quota
-     * reading belongs to the spend it measures: the Go windows only for a
-     * session on the plan, the budget for a session on OpenCode's billing
-     * with no window on the line, and a metered session on a provider
-     * brought by key carries its cost alone. Cost keeps the tail, where the
-     * figures in flux cannot shift it, and the gap absorbs the rest.
+     * reset countdowns — the paid right side. Each quota reading belongs to
+     * the spend it measures: the plan's own windows for a session on that
+     * plan (OpenCode Go's or CommandCode's), the budget for a session on
+     * OpenCode's billing with no window on the line, and a metered session
+     * on a provider brought by key carries its cost alone. Cost keeps the
+     * tail, where the figures in flux cannot shift it, and the gap absorbs
+     * the rest.
      */
     const paidChain = (r: Readings, level: Level): Segment[] => {
       const segments: Segment[] = [contextSegment(r, level)]
@@ -1232,17 +1304,15 @@ export default Plugin.define({
         }
       }
 
-      const limits = r.quota?.limits
-      // Each reading belongs to the spend it measures: the Go windows meter
-      // the plan's allowance, so only a session on the Go plan draws on them;
-      // the workspace budget is the reading of Console spend, and stands in
-      // when no window is on the line. A metered session on a provider
-      // brought by key is billed by that provider directly and never goes
-      // through the workspace: neither reading is its, and drawing them
-      // beside the cost would report another plan's allowance as this
-      // session's.
-      const meters = r.onGoPlan ? quotaMeters(limits) : []
-      const budget = r.onPlan && meters.length === 0 ? budgetMeter(limits) : undefined
+      // Each reading belongs to the spend it measures: the windows meter the
+      // plan's allowance, so only a session on that plan draws on them; the
+      // workspace budget is the reading of Console spend, and stands in when
+      // no window is on the line. A metered session on a provider brought by
+      // key is billed by that provider directly and never goes through the
+      // workspace: neither reading is its, and drawing them beside the cost
+      // would report another plan's allowance as this session's.
+      const meters = quotaMeters(r.quota?.windows)
+      const budget = r.onPlan && meters.length === 0 ? budgetMeter(r.quota?.budgets) : undefined
       if (budget !== undefined) meters.push(budget)
 
       // Every window earns a seat, and every seat draws the same: the reset
@@ -1352,10 +1422,10 @@ export default Plugin.define({
         fleet: fleetOf(sessionID, now),
         paid: billsPerToken(modelRef, info, session),
         onPlan: onPlan(modelRef),
-        onGoPlan: onGoPlan(modelRef),
         rate: rateReading(modelRef?.providerID, modelRef?.id, now),
+        zdr: zeroRetention(info),
         tokens: session?.tokens,
-        quota: quotaReadingFor(location, now),
+        quota: quotaReadingFor(modelRef?.providerID, location, now),
       }
 
       // Every level is built at most once per paint, and only the levels the

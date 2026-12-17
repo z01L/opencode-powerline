@@ -12,13 +12,14 @@
  * windows with a numeric factor — so a holiday, date, context-size or
  * service-tier rule never turns into a guessed badge.
  *
- * A factor above 1 is a surcharge (Go's DeepSeek models double from 01:00 to
- * 04:00 and from 06:00 to 10:00 UTC, Monday to Friday); a factor below 1 is a
- * discount, which is how an off-peak rate can be expressed when the base
- * price is the peak one. Go applies no Chinese-holiday exception — that is on
- * the direct `deepseek` entries, whose `not holiday` clause is therefore
- * skipped. A built-in copy of the Go schedule keeps the badge working on the
- * first paint, before the cache is read or fetched.
+ * A factor above 1 is a surcharge (Go's and CommandCode's DeepSeek models
+ * double from 01:00 to 04:00 and from 06:00 to 10:00 UTC, Monday to Friday);
+ * a factor below 1 is a discount, which is how an off-peak rate can be
+ * expressed when the base price is the peak one. Go applies no
+ * Chinese-holiday exception — that is on the direct `deepseek` entries, whose
+ * `not holiday` clause is therefore skipped. A built-in copy of both
+ * schedules keeps the badge working on the first paint, before the cache is
+ * read or fetched.
  */
 
 /** One daily window, in minutes from UTC midnight. `start` is in, `end` is out. */
@@ -49,15 +50,29 @@ export interface RateReading {
 
 const MINUTE_MS = 60_000
 
+/** The weekday peak windows both DeepSeek catalogues use. */
+const DEEPSEEK_PEAK_WINDOWS: readonly RateWindow[] = [
+  { start: 60, end: 240 },
+  { start: 360, end: 600 },
+]
+
+const DEEPSEEK_PEAK_DAYS = new Set([1, 2, 3, 4, 5])
+
 /** The schedule Go documents, used until the catalogue lands. */
 const GO_FALLBACK: RatePolicy = {
   provider: "opencode-go",
   models: /^(?:deepseek-v4\.1-flash|deepseek-v4-pro)(?:-|$)/,
-  weekdays: new Set([1, 2, 3, 4, 5]),
-  windows: [
-    { start: 60, end: 240 },
-    { start: 360, end: 600 },
-  ],
+  weekdays: DEEPSEEK_PEAK_DAYS,
+  windows: DEEPSEEK_PEAK_WINDOWS,
+  factor: 2,
+}
+
+/** CommandCode serves the same DeepSeek models under a vendor-prefixed id. */
+const COMMANDCODE_FALLBACK: RatePolicy = {
+  provider: "commandcode",
+  models: /^deepseek\/(?:deepseek-v4\.1-flash|deepseek-v4-pro|deepseek-v4-flash)(?:-|$)/,
+  weekdays: DEEPSEEK_PEAK_DAYS,
+  windows: DEEPSEEK_PEAK_WINDOWS,
   factor: 2,
 }
 
@@ -74,7 +89,7 @@ const DAY_INDEX: Record<string, number> = {
 }
 
 /** The fallback used until the catalogue lands. */
-const FALLBACK_RATE_POLICIES: readonly RatePolicy[] = [GO_FALLBACK]
+const FALLBACK_RATE_POLICIES: readonly RatePolicy[] = [GO_FALLBACK, COMMANDCODE_FALLBACK]
 
 let byProvider = indexPolicies(FALLBACK_RATE_POLICIES)
 
@@ -88,9 +103,24 @@ function indexPolicies(list: readonly RatePolicy[]): Map<string, RatePolicy[]> {
   return index
 }
 
-/** Swap in a freshly parsed or cached set; an empty result keeps the fallback. */
-export function useRatePolicies(next: readonly RatePolicy[]): void {
-  byProvider = indexPolicies(next.length > 0 ? next : FALLBACK_RATE_POLICIES)
+/**
+ * Swap in a freshly parsed or cached set; an empty result keeps the fallback.
+ * `covered` names the providers the fresh set speaks for: a provider whose
+ * document was not fetched keeps the policies already in hand, while one
+ * whose document was fetched with no multipliers drops them.
+ */
+export function useRatePolicies(next: readonly RatePolicy[], covered?: ReadonlySet<string>): void {
+  if (next.length === 0) {
+    byProvider = indexPolicies(FALLBACK_RATE_POLICIES)
+    return
+  }
+  const indexed = indexPolicies(next)
+  if (covered !== undefined) {
+    for (const [provider, policies] of byProvider) {
+      if (!covered.has(provider) && !indexed.has(provider)) indexed.set(provider, policies)
+    }
+  }
+  byProvider = indexed
 }
 
 type JsonObject = Record<string, unknown>

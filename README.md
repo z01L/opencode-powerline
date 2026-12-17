@@ -2,7 +2,7 @@
 
 A Tokyo Night **powerline** status line for [OpenCode](https://opencode.ai) v2's TUI.
 
-It merges two things:
+It merges three things:
 
 - **The look of a powerline chain** — segments with background colours,
   powerline arrows, Nerd Font icons, and the Tokyo Night palette, in the
@@ -15,9 +15,9 @@ It merges two things:
 - **The plan quota and spend readings** — when the model bills per
   token, the right side swaps speed and cache for session tokens and the
   plan's remaining quota: all three windows — 5h, 7d and 30d — always on the
-  line, each with its reset countdown and remaining share. A metered session
-  on a provider brought by key shows its cost alone, since the plan's quota
-  is another plan's allowance.
+  line, each with its reset countdown and remaining share. OpenCode Go and
+  CommandCode each report their own windows; a metered session on another
+  provider brought by key shows its cost alone, since no plan reading is its.
 
 ```
  Left (the chain):                 Right (the metrics):
@@ -48,9 +48,9 @@ so it draws red:
 
 | Side | Segments | Source |
 |------|----------|--------|
-| **Left** | agent (when the session record carries one), model (with `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | the powerline chain, sourced from OpenCode's host APIs |
+| **Left** | agent (when the session record carries one), model (with `ZDR` while zero data retention is requested, and `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | the powerline chain, sourced from OpenCode's host APIs |
 | **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
-| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, 30d), each as countdown + label + share — cost; the quota segments only for a session that runs through OpenCode's own billing | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` |
+| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, 30d), each as countdown + label + share — cost; the quota segments only for a session that runs through OpenCode's own billing or CommandCode's plan | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` for OpenCode Go/Console and CommandCode's own billing endpoints for its plan |
 
 The readings that swing in and out — the sub-agent fleet (agents spawning and
 finishing), shells (starting or stopping) and speed (its gauge and figures
@@ -148,9 +148,11 @@ segments.
 
 Each reading belongs to the spend it measures. The Go plan's 5h/7d/30d
 windows meter the plan's allowance, so they are drawn only for a session on
-the Go plan (`opencode-go`). The workspace's budget is the reading of spend
-through OpenCode's Console billing, and stands in when no window is on the
-line — one meter never speaks for two. A metered session on a provider
+the Go plan (`opencode-go`). CommandCode's windows are read from its own
+billing API and drawn only for a CommandCode session; the provider's key is
+only sent to `api.commandcode.ai`. The workspace's budget is the reading of
+spend through OpenCode's Console billing, and stands in when no window is on
+the line — one meter never speaks for two. A metered session on a provider
 brought by key — DeepInfra, Anthropic, any provider with your own API key —
 is billed by that provider directly at its per-token prices and never goes
 through the workspace, so its cost is the whole of its billing reading: the
@@ -163,9 +165,9 @@ it reloads and `credential.updated` fires around plan and token changes, so
 the line holds what it already knows: a model keeps its last price verdict
 when its catalogue entry goes missing, and a failed or empty quota read keeps
 the numbers on screen and retries a beat later, rather than blanking the
-segments until it lands. The quota is cached once per workspace, not per
-path, so a session whose location shifts mid-turn cannot land on a cold cache
-entry and drop the windows for a frame.
+segments until it lands. Each quota source is cached once per workspace, not
+per path, so a session whose location shifts mid-turn cannot land on a cold
+cache entry and drop the windows for a frame.
 
 ### Subscription sign-ins
 
@@ -176,48 +178,77 @@ and a session against them never accrues dollars. The price switch reads
 local, and speed, context and cache are the readings a flat-rate session
 can honestly report.
 
-It is not a missing feature. OpenCode's quota surface
-(`client.experimental.usage.limits`) covers the OpenCode Go plan's windows
-and the Console workspace's budgets — that is the whole of it. Provider-side
-subscription usage, your ChatGPT plan's limits for instance, is not exposed
-as a readable surface in v2.5; the only trace of it is an event the host
-fires when the provider rejects a request for exceeding those limits. There
-are no numbers for a quota face to draw on a subscription session, and
-drawing the Go plan's windows under one would report a different plan's
-quota as this session's. So a subscription model keeps the local face until
-the host grows a quota surface of its own.
+It is not a missing feature for most subscriptions. OpenCode's own quota
+surface (`client.experimental.usage.limits`) covers the OpenCode Go plan's
+windows and the Console workspace's budgets. CommandCode is the exception the
+line knows how to read: its plan exposes the same 5-hour, weekly and monthly
+shape through its own billing API, so a CommandCode session gets the paid
+face with its own windows (below). Provider-side subscription usage
+elsewhere — your ChatGPT plan's limits, for instance — is not exposed as a
+readable surface in v2.5; the only trace of it is an event the host fires
+when the provider rejects a request for exceeding those limits. There are no
+numbers for a quota face to draw on such a session, and drawing another
+plan's windows under one would report a different plan's quota as this
+session's. So those subscription models keep the local face until the host
+grows a quota surface of its own.
+
+### CommandCode's plan windows
+
+CommandCode paces its subscription the same way Go does: a rolling 5-hour
+cap, a weekly cap, and a monthly credit pool that resets with the billing
+period. The host's quota read does not cover it, so the line reads the Studio
+billing endpoints the official CLI uses — `/v1/whoami`,
+`/v1/billing/credits` and `/v1/billing/subscriptions` — with the active
+CommandCode credential, falling back to `CMD_API_KEY`. The monthly share is
+computed against the plan's allowance (the table the official CLI ships),
+with purchased and free credits added to the same pool; an unknown plan omits
+the monthly window rather than guessing a cap. The key is sent only to
+`api.commandcode.ai`, and the line never logs or caches it. A CommandCode
+session with no active subscription keeps the tokens and cost, with no
+windows.
+
+### Zero data retention
+
+CommandCode turns on zero data retention per request with the
+`x-cmd-zdr: 1` header. The host folds a provider's configured headers into
+the model entry it lists, so the line reads the same resolved header the
+request carries and draws `ZDR` in green after the model name while it is
+on. The badge follows the model: a provider or model without the header
+never claims it. It reports configuration, not the provider's handling of a
+finished request.
 
 ### Peak and off-peak pricing
 
 OpenCode Go doubles the token price of its DeepSeek models from 01:00–04:00
-and 06:00–10:00 UTC, Monday to Friday. A session inside a rate window carries
-the shift after the model's name, plus the local wall-clock time the rate
-returns to base while there is room for it — the countdown is the first thing
-a narrow pane gives up. A surcharge draws `▲2×` in the warning orange; a
-discount draws `▼50%` in green. The badge travels with the model, so a
-flat-priced Go model never claims a multiplier it does not have.
+and 06:00–10:00 UTC, Monday to Friday; CommandCode's DeepSeek models follow
+the same schedule. A session inside a rate window carries the shift after
+the model's name, plus the local wall-clock time the rate returns to base
+while there is room for it — the countdown is the first thing a narrow pane
+gives up. A surcharge draws `▲2×` in the warning orange; a discount draws
+`▼50%` in green. The badge travels with the model, so a flat-priced model
+never claims a multiplier it does not have.
 
 The schedules come from models.dev's model metadata rather than from the
 host: `client`'s model list flattens `cost` to a plain price and drops the
 `cost.multipliers` the catalogue uses to describe time-based rates. The line
-fetches only Go's provider document (64 KB) instead of the 13 MB full
-catalogue, caches it whole for two weeks under
+fetches only the two providers' documents (about 170 KB together) instead of
+the 13 MB full catalogue, caches them whole for two weeks under
 `~/.cache/opencode/statusline-rates.json`, and keeps painting from the stale
-copy while the refresh runs in the background. A built-in copy of the Go
-schedule covers the first frame before the cache or the network answers. A
+copy while the refresh runs in the background. A built-in copy of both
+schedules covers the first frame before the cache or the network answers. A
 per-model TOML is smaller still, but one file describes one model: finding
-every rate-shifted Go model that way would take a directory listing and a
+every rate-shifted model that way would take a directory listing and a
 request per model, where one provider document answers for all of them,
 including anything added or repriced since the last fetch.
 
 Both directions are read the same way: a factor above 1 is a surcharge, a
-factor below 1 an off-peak discount, so a new discount on another Go model
-needs no code change. Only clauses the evaluator fully understands become a
-badge — UTC days, hour windows, and a numeric factor. Open-ended bounds mean
-the rest of the day, matching the catalogue's shorthand. Holiday, date,
-context-size and service-tier rules are skipped rather than guessed, which
-is why the direct `deepseek` entries (whose peak window excludes Chinese
-public holidays) stay quiet here.
+factor below 1 an off-peak discount, so a new discount on another Go or
+CommandCode model needs no code change. Only clauses the evaluator fully
+understands become a badge — UTC days, hour windows, and a numeric factor.
+Open-ended bounds mean the rest of the day, matching the catalogue's
+shorthand. Holiday, date, context-size and service-tier rules are skipped
+rather than guessed, which is why the direct `deepseek` entries (whose peak
+window excludes Chinese public holidays) stay quiet here.
 
 ## Install
 
@@ -284,8 +315,8 @@ where they are real:
   cached VCS registry (`location.vcs.info`, `client.vcs.status`), refreshed
   on a 5 s interval and re-asked after each turn.
 - **Quota off the paint path.** The plan's windows are read through the
-  client's quota surface at most once a minute — and again after each turn —
-  so streaming never waits on it.
+  client's quota surface, or CommandCode's billing API, at most once a minute
+  — and again after each turn — so streaming never waits on it.
 
 The speed estimation keeps the parts that make the figures honest: streamed
 characters bucketed per 100 ms, separate calibrated chars-per-token ratios
@@ -314,6 +345,9 @@ the μ average.
 | `src/meter.ts` | The lean speed meter (sliding, cumulative, calibration) |
 | `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars, level picking |
 | `src/format.ts` | Token counts, money, durations, quota countdown, the sub-agent tree walk, truncation |
+| `src/rate.ts` | Time-based rate windows: catalogue parsing and the live multiplier reading |
+| `src/rate-sync.ts` | The cached Go and CommandCode rate catalogues |
+| `src/commandcode.ts` | CommandCode's plan windows, read from its billing API |
 
 ## Credits
 

@@ -9,7 +9,7 @@
  *   Right, local model (rashidrazak's metrics):
  *           [sub-agents] [shells] [speed] [context] [cache] [cost]
  *   Right, paid model (the quota face):
- *           [sub-agents] [context] [tokens] [5h] [7d] [30d] [cost]
+ *           [sub-agents] [context] [tokens] [5h] [7d] [month] [cost]
  *           — all three windows always on the line, each carrying its reset
  *             countdown and remaining share. Each reading belongs to the
  *             spend it measures: the windows only for a session on the plan
@@ -234,6 +234,8 @@ interface QuotaReading {
   windows: PlanWindows | null
   /** The workspace's budgets; the host reports them, a provider does not. */
   budgets: UsageBudget[]
+  /** The monthly window's label: Go's fixed `30d`, or a billing `1mo`. */
+  monthlyLabel: string
   at: number
 }
 
@@ -275,7 +277,7 @@ interface Level {
   model?: boolean
   /** The reset countdowns on the quota windows. */
   quotaReset?: boolean
-  /** The 30d window, once one segment too many. */
+  /** The monthly window, once one segment too many. */
   quotaMonthly?: boolean
   /** The workspace budget. */
   budget?: boolean
@@ -746,6 +748,14 @@ export default Plugin.define({
     const HOST_QUOTA = "host"
     const COMMANDCODE_QUOTA = COMMANDCODE_PROVIDER
 
+    /**
+     * The monthly window's label. Go's window closes after a fixed 30 days;
+     * CommandCode's closes on the subscription's renewal date, a full billing
+     * month later, so it draws `1mo` rather than claiming a 30-day span.
+     */
+    const monthlyWindowLabel = (source: string): string =>
+      source === COMMANDCODE_QUOTA ? "1mo" : "30d"
+
     /** Which quota source a model's provider draws on, if any. */
     const quotaSource = (providerID: ModelRef["providerID"]): string | undefined => {
       if (providerID === COMMANDCODE_PROVIDER) return COMMANDCODE_QUOTA
@@ -851,6 +861,7 @@ export default Plugin.define({
       quotas.set(source, {
         windows: next === undefined ? (previous?.windows ?? null) : next.windows,
         budgets: next === undefined ? (previous?.budgets ?? []) : next.budgets,
+        monthlyLabel: monthlyWindowLabel(source),
         at: Date.now(),
       })
     }
@@ -906,7 +917,7 @@ export default Plugin.define({
       // only a Go session draws on those windows, while a Console session
       // reads the same cache for the budget alone.
       if (source === HOST_QUOTA && providerID !== GO_PLAN_PROVIDER && reading !== undefined) {
-        return { windows: null, budgets: reading.budgets, at: reading.at }
+        return { ...reading, windows: null }
       }
       return reading
     }
@@ -1164,11 +1175,14 @@ export default Plugin.define({
     }
 
     /**
-     * The plan's quota windows, 5h then 7d then 30d, from whichever source
-     * the session's provider reports. All three are read and all three earn
-     * a segment — none of them hides.
+     * The plan's quota windows, 5h then 7d then the month, from whichever
+     * source the session's provider reports. All three are read and all three
+     * earn a segment — none of them hides.
      */
-    const quotaMeters = (windows: PlanWindows | null | undefined): QuotaMeter[] => {
+    const quotaMeters = (
+      windows: PlanWindows | null | undefined,
+      monthly: string,
+    ): QuotaMeter[] => {
       const meters: QuotaMeter[] = []
       const add = (
         window: PlanWindow,
@@ -1190,7 +1204,7 @@ export default Plugin.define({
       }
       add("rolling", "5h", ICON_CLOCK, TN.purple, windows?.rolling)
       add("weekly", "7d", ICON_CAL, TN.cyan, windows?.weekly)
-      add("monthly", "30d", ICON_CAL, TN.yellow, windows?.monthly)
+      add("monthly", monthly, ICON_CAL, TN.yellow, windows?.monthly)
       return meters
     }
 
@@ -1311,7 +1325,7 @@ export default Plugin.define({
       // key is billed by that provider directly and never goes through the
       // workspace: neither reading is its, and drawing them beside the cost
       // would report another plan's allowance as this session's.
-      const meters = quotaMeters(r.quota?.windows)
+      const meters = quotaMeters(r.quota?.windows, r.quota?.monthlyLabel ?? "30d")
       const budget = r.onPlan && meters.length === 0 ? budgetMeter(r.quota?.budgets) : undefined
       if (budget !== undefined) meters.push(budget)
 

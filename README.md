@@ -14,8 +14,8 @@ It merges three things:
   models, where tok/s and context pressure are the numbers that matter.
 - **The plan quota and spend readings** — when the model bills per
   token, the right side swaps speed and cache for session tokens and the
-  plan's remaining quota: all three windows — 5h, 7d and 30d — always on the
-  line, each with its reset countdown and remaining share. OpenCode Go and
+  plan's remaining quota: all three windows — 5h, 7d and the month — always on
+  the line, each with its reset countdown and remaining share. OpenCode Go and
   CommandCode each report their own windows; a metered session on another
   provider brought by key shows its cost alone, since no plan reading is its.
 
@@ -50,7 +50,7 @@ so it draws red:
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model (with `ZDR` while zero data retention is requested, and `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | the powerline chain, sourced from OpenCode's host APIs |
 | **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
-| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, 30d), each as countdown + label + share — cost; the quota segments only for a session that runs through OpenCode's own billing or CommandCode's plan | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` for OpenCode Go/Console and CommandCode's own billing endpoints for its plan |
+| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, monthly), each as countdown + label + share — cost; the quota segments only for a session that runs through OpenCode's own billing or CommandCode's plan | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` for OpenCode Go/Console and CommandCode's own billing endpoints for its plan |
 
 The readings that swing in and out — the sub-agent fleet (agents spawning and
 finishing), shells (starting or stopping) and speed (its gauge and figures
@@ -67,11 +67,13 @@ are not shown: OpenCode's VCS API exposes the branch and file changes, but
 not upstream tracking — and reading them would mean spawning `git`, which
 this plugin never does.
 
-Every window earns a seat: the 5h, the 7d and the 30d are all on the line,
+Every window earns a seat: the 5h, the 7d and the month are all on the line,
 whatever their share — no window hides behind another (12 Dec 2026). Each
 draws the same shape — the reset countdown over the window's name, and the
-share remaining — `⟳ 4h54m/5h 98% [3.3d/7d 100%] [29.9d/30d 64%]`. The
-remaining bar is gone, which is what pays for the third window's
+share remaining — `⟳ 4h54m/5h 98% [3.3d/7d 100%] [29.9d/30d 64%]`. Go's
+monthly window is a fixed 30 days; CommandCode's closes on the subscription's
+renewal date, so it draws `[15.3d/1mo 99%]` instead of claiming a 30-day
+span. The remaining bar is gone, which is what pays for the third window's
 cells; a narrow pane still gives up the countdowns, and then the month,
 before it starts eating the left chain.
 
@@ -79,8 +81,8 @@ Threshold colours: the context segment is surface
 below 50%, orange from 50%, red from 80; speed figures are green ≥ 50 tok/s,
 yellow ≥ 20, red below. The quota segments band on what is
 *left*, not what is spent: red at 15% and under, orange at 40 and under, and
-otherwise the window's accent (purple 5h, cyan 7d, yellow 30d). A window the
-plan has marked limited counts as empty and draws red at 0%.
+otherwise the window's accent (purple 5h, cyan 7d, yellow monthly). A window
+the plan has marked limited counts as empty and draws red at 0%.
 
 Compaction is sticky, not re-chosen from scratch on every paint: the level on
 screen keeps its place while it fits, drops only when the pane forces it, and
@@ -146,7 +148,7 @@ re-asked after each turn, so it never sits on the paint path; a host without
 the quota surface, or a workspace with no plan, simply shows no quota
 segments.
 
-Each reading belongs to the spend it measures. The Go plan's 5h/7d/30d
+Each reading belongs to the spend it measures. The Go plan's 5h/7d/monthly
 windows meter the plan's allowance, so they are drawn only for a session on
 the Go plan (`opencode-go`). CommandCode's windows are read from its own
 billing API and drawn only for a CommandCode session; the provider's key is
@@ -196,16 +198,17 @@ grows a quota surface of its own.
 
 CommandCode paces its subscription the same way Go does: a rolling 5-hour
 cap, a weekly cap, and a monthly credit pool that resets with the billing
-period. The host's quota read does not cover it, so the line reads the Studio
-billing endpoints the official CLI uses — `/v1/whoami`,
-`/v1/billing/credits` and `/v1/billing/subscriptions` — with the active
-CommandCode credential, falling back to `CMD_API_KEY`. The monthly share is
-computed against the plan's allowance (the table the official CLI ships),
-with purchased and free credits added to the same pool; an unknown plan omits
-the monthly window rather than guessing a cap. The key is sent only to
-`api.commandcode.ai`, and the line never logs or caches it. A CommandCode
-session with no active subscription keeps the tokens and cost, with no
-windows.
+period. Its monthly window is labelled `1mo` rather than `30d`, because the
+period ends on the renewal date a full billing month later. The host's quota
+read does not cover it, so the line reads the Studio billing endpoints the
+official CLI uses — `/v1/whoami`, `/v1/billing/credits` and
+`/v1/billing/subscriptions` — with the active CommandCode credential, falling
+back to `CMD_API_KEY`. The monthly share is computed against the plan's
+allowance (the table the official CLI ships), with purchased and free credits
+added to the same pool; an unknown plan omits the monthly window rather than
+guessing a cap. The key is sent only to `api.commandcode.ai`, and the line
+never logs or caches it. A CommandCode session with no active subscription
+keeps the tokens and cost, with no windows.
 
 ### Zero data retention
 

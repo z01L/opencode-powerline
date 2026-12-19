@@ -9,34 +9,34 @@ It merges three things:
   segment style [powerlevel10k](https://github.com/romkatv/powerlevel10k)
   made familiar;
 - **The information [`@rashidrazak/opencode-status-line`](https://github.com/rashidrazak/opencode-status-line)
-  presents** — context window, cache, streaming speed, cost, uncommitted
+  presents** — cache, streaming speed, uncommitted
   changes, running shells and running sub-agents. Useful when running local
-  models, where tok/s and context pressure are the numbers that matter.
+  models, where tok/s and cache are the numbers that matter.
 - **The plan quota and spend readings** — when the model bills per
-  token, the right side swaps speed and cache for session tokens and the
-  plan's remaining quota: all three windows — 5h, 7d and the month — always on
+  token, the right side swaps cache for session tokens and the plan's
+  remaining quota, keeping speed at its left: all three windows — 5h, 7d and the month — always on
   the line, each with its reset countdown and remaining share. OpenCode Go and
   CommandCode each report their own windows; a metered session on another
-  provider brought by key shows its cost alone, since no plan reading is its.
+  provider brought by key shows its tokens alone, since no plan reading is its.
 
 ```
  Left (the chain):                 Right (the metrics):
- [AGENT] [✦ model] [ folder] [ branch +12 -3]   [fleet] [shells] [↯ speed] [▐ctx▌] [⧉ cache] [$cost]
+ [AGENT] [✦ model] [ folder] [ branch +12 -3]   [fleet] [shells] [↯ speed] [⧉ cache]
 ```
 
 The right side has two faces, picked by what the model costs:
 
 ```
- local / free model:  [fleet] [shells] [↯ μ speed] [ctx] [⧉ cache] [$cost]
- paid model:          [fleet] [ctx] [⇡ in ⇣ out] [ 4h54m/5h 98%] [ 3.3d/7d 100%] [ 29.9d/30d 100%] [$cost]
+ local / free model:  [fleet] [shells] [↯ μ speed] [⧉ cache]
+ paid model:          [↯ speed] [fleet] [⇡ in ⇣ out] [ 4h54m/5h 98%] [ 3.3d/7d 100%] [ 29.9d/30d 100%]
 ```
 
 ## What it looks like
 
 Captured live at 255 columns. The local face while a model streams — the speed
-gauge and figure light up green, then context and cache follow:
+gauge and figure light up green, then cache follows:
 
-![The local-model face: speed gauge, context and cache segments](assets/statusline-local.png)
+![The local-model face: speed gauge and cache segments](assets/statusline-local.png)
 
 The paid face: session tokens in and out, then all three quota windows with
 their reset countdowns and remaining share — the 7d window here has 3% left,
@@ -49,17 +49,16 @@ so it draws red:
 | Side | Segments | Source |
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model (with `ZDR` while zero data retention is requested, and `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | the powerline chain, sourced from OpenCode's host APIs |
-| **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), context window (%, tokens), cache share, cost | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
-| **Right, paid** | running sub-agents, context window (%, tokens), session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, monthly), each as countdown + label + share — cost; the quota segments only for a session that runs through OpenCode's own billing or CommandCode's plan | context from the transcript, tokens and cost from the session record, quota from `client.experimental.usage.limits` for OpenCode Go/Console and CommandCode's own billing endpoints for its plan |
+| **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), cache share | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
+| **Right, paid** | speed (↯ sliding, μ turn average) leftmost, running sub-agents, session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, monthly), each as countdown + label + share; the quota segments only for a session that runs through OpenCode's own billing or CommandCode's plan | speed from streamed deltas, tokens from the session record, quota from `client.experimental.usage.limits` for OpenCode Go/Console and CommandCode's own billing endpoints for its plan |
 
 The readings that swing in and out — the sub-agent fleet (agents spawning and
 finishing), shells (starting or stopping) and speed (its gauge and figures
 appearing and resting) — sit at the start of the right section on purpose. In
 a right-anchored chain a width change shifts only the segments to its left, so
 pinned to the front their flux is absorbed by the empty gap and the stable
-segments never move. The paid chain follows the same rule: the fleet, then the
-context and token figures, then the quota windows, with cost holding the
-tail.
+segments never move. The paid chain keeps the speed reading leftmost, followed
+by the fleet, the token figures and the quota windows.
 
 The uncommitted-change counts live in the left git segment, so the right
 side carries the metrics only. Ahead/behind counts
@@ -77,8 +76,7 @@ span. The remaining bar is gone, which is what pays for the third window's
 cells; a narrow pane still gives up the countdowns, and then the month,
 before it starts eating the left chain.
 
-Threshold colours: the context segment is surface
-below 50%, orange from 50%, red from 80; speed figures are green ≥ 50 tok/s,
+Threshold colours: speed figures are green ≥ 50 tok/s,
 yellow ≥ 20, red below. The quota segments band on what is
 *left*, not what is spent: red at 15% and under, orange at 40 and under, and
 otherwise the window's accent (purple 5h, cyan 7d, yellow monthly). A window
@@ -128,7 +126,7 @@ and past three agents the count still says how many are running while the three
 longest-running — the ones the turn is waiting on — keep their chips:
 `·5 120s 41s 9s+2`.
 
-The segment sits in front of the context window for the same reason shells and
+The segment sits at the front of the right chain for the same reason shells and
 speed do — it swings in and out as agents spawn and finish, and in a
 right-anchored chain only the front has the gap to absorb that flux. Its dark
 shade is picked from whatever segment follows it, so the alternation holds
@@ -141,7 +139,8 @@ count is the last thing to leave, with the model.
 The switch is the catalogue price. A model the host lists with a per-token
 cost (or a session that has already spent money against one) is paid and gets
 the quota face; anything else — a local runtime, a free tier, a flat-rate
-plan — keeps the speed and cache readings. Provider IDs that name a local
+plan — keeps the speed and cache readings. Speed is drawn on both faces; cache
+is the local face's alone. Provider IDs that name a local
 runtime (`ollama`, `omlx`, `lmstudio`, `llamacpp`, `vllm`, `mlx`, …) are
 never treated as paid. The quota read itself is cached for a minute and
 re-asked after each turn, so it never sits on the paint path; a host without
@@ -157,10 +156,9 @@ spend through OpenCode's Console billing, and stands in when no window is on
 the line — one meter never speaks for two. A metered session on a provider
 brought by key — DeepInfra, Anthropic, any provider with your own API key —
 is billed by that provider directly at its per-token prices and never goes
-through the workspace, so its cost is the whole of its billing reading: the
-paid chain carries the context, the tokens and the cost alone, and drawing
-another plan's windows beside it would report a different plan's quota as
-this session's.
+through the workspace, so its tokens are the whole of its billing reading: the
+paid chain carries the tokens alone, and drawing another plan's windows
+beside it would report a different plan's quota as this session's.
 
 Neither face is allowed to flicker. The catalogue empties for a frame while
 it reloads and `credential.updated` fires around plan and token changes, so
@@ -177,7 +175,7 @@ Models behind a provider subscription draw the local face, and that is by
 design. Sign in to OpenAI with a ChatGPT account and the host lists its
 models with no per-token price — a subscription credential declares none —
 and a session against them never accrues dollars. The price switch reads
-local, and speed, context and cache are the readings a flat-rate session
+local, and speed and cache are the readings a flat-rate session
 can honestly report.
 
 It is not a missing feature for most subscriptions. OpenCode's own quota
@@ -208,7 +206,7 @@ allowance (the table the official CLI ships), with purchased and free credits
 added to the same pool; an unknown plan omits the monthly window rather than
 guessing a cap. The key is sent only to `api.commandcode.ai`, and the line
 never logs or caches it. A CommandCode session with no active subscription
-keeps the tokens and cost, with no windows.
+keeps the tokens, with no windows.
 
 ### Zero data retention
 
@@ -296,13 +294,13 @@ where they are real:
   indirection, multi-surface placement, guard layers, statistics history,
   hold modes and resume seeding are gone; only the readings the line shows
   remain.
-- **One computation per paint.** Session record, context window, branch,
+- **One computation per paint.** Session record, window tokens, branch,
   diff, shells, sub-agent tree, quota and speed readings are read once; every
   compaction level for a narrow pane re-renders from those readings instead of
   re-reading.
 - **Heavy scans stay off the paint path.** The model catalogue (thousands of
   entries) is resolved once per model and cached, invalidated by the host's
-  own `model.updated`/`provider.updated` events; the context window scans the
+  own `model.updated`/`provider.updated` events; the window scan reads the
   transcript newest-first and stops at the occupant, so a long history costs
   a handful of reads instead of all of them.
 - **No-op paints are free.** A rebuild whose cells did not move hands back the
@@ -347,7 +345,7 @@ the μ average.
 | `src/tui.tsx` | Plugin entry: event wiring, host reads, segments (including the sub-agent fleet), quota, compaction, slot |
 | `src/meter.ts` | The lean speed meter (sliding, cumulative, calibration) |
 | `src/theme.ts` | Tokyo Night palette, icons, powerline chain renderers, bars, level picking |
-| `src/format.ts` | Token counts, money, durations, quota countdown, the sub-agent tree walk, truncation |
+| `src/format.ts` | Token counts, durations, quota countdown, the sub-agent tree walk, truncation |
 | `src/rate.ts` | Time-based rate windows: catalogue parsing and the live multiplier reading |
 | `src/rate-sync.ts` | The cached Go and CommandCode rate catalogues |
 | `src/commandcode.ts` | CommandCode's plan windows, read from its billing API |

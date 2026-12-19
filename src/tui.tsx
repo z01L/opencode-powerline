@@ -7,21 +7,21 @@
  *                                             — a model with zero data retention requested
  *                                               carries ZDR; a rate-shifted one ▲2× / ▼50% →17:00
  *   Right, local model (rashidrazak's metrics):
- *           [sub-agents] [shells] [speed] [context] [cache] [cost]
+ *           [sub-agents] [shells] [speed] [cache]
  *   Right, paid model (the quota face):
- *           [sub-agents] [context] [tokens] [5h] [7d] [month] [cost]
+ *           [speed] [sub-agents] [tokens] [5h] [7d] [month]
  *           — all three windows always on the line, each carrying its reset
  *             countdown and remaining share. Each reading belongs to the
  *             spend it measures: the windows only for a session on the plan
  *             that reports them — OpenCode Go's, or CommandCode's own — the
  *             budget for one on OpenCode's billing with no window on the
  *             line, and a metered session on a provider brought by key draws
- *             the tokens and the cost alone.
+ *             the tokens alone.
  *
  * A lean rewrite of the upstream plugin: the estimation maths and the host
  * reads that matter, without the configuration system, palette indirection,
  * multi-surface placement, guard layers, statistics and resume seeding. The
- * shared readings (session record, context window, branch, diff, shells,
+ * shared readings (session record, window tokens, branch, diff, shells,
  * speed, quota) are computed once per paint and every compaction level
  * re-renders from them; the 250ms ticker runs only while something is
  * streaming, and a 1s heartbeat keeps the settled figures and the quota
@@ -29,7 +29,7 @@
  *
  * Per-paint reads stay off the heavy structures: the model catalogue is
  * resolved once per entry (invalidated by the host's own update events), the
- * context window scans the transcript newest-first and stops at the occupant,
+ * window scan reads the transcript newest-first and stops at the occupant,
  * and a paint whose cells did not move hands back the previous array so Solid
  * suppresses the re-render entirely.
  *
@@ -47,7 +47,6 @@ import {
   ICON_AUTO,
   ICON_PLAN,
   ICON_MODEL,
-  ICON_CTX,
   ICON_CLOCK,
   ICON_CAL,
   ICON_FLEET,
@@ -94,11 +93,9 @@ import {
 } from "./commandcode.ts"
 import {
   compact,
-  money,
   clock,
   countdown,
   elapsed,
-  contextUsed,
   cacheShare,
   shellsLabel,
   tokenTotal,
@@ -196,14 +193,13 @@ interface ModelPrice {
   cache_write?: number
 }
 
-/** A model catalogue entry: display name, declared context window and price, read defensively. */
+/** A model catalogue entry: display name and price, read defensively. */
 interface CatalogEntry {
   id?: string
   providerID?: string
   name?: string
   /** The resolved request headers the host will send for this model. */
   headers?: Record<string, unknown>
-  limit?: { context?: number }
   cost?: ModelPrice | ModelPrice[]
 }
 
@@ -271,7 +267,6 @@ interface Level {
   gauge?: boolean
   tokens?: boolean
   compactLeft?: boolean
-  cost?: boolean
   cache?: boolean
   shells?: boolean
   model?: boolean
@@ -332,7 +327,6 @@ const LEVELS: Level[] = [
     quotaReset: false,
     quotaMonthly: false,
     compactLeft: true,
-    cost: false,
   },
   {
     budget: false,
@@ -342,7 +336,6 @@ const LEVELS: Level[] = [
     quotaReset: false,
     quotaMonthly: false,
     compactLeft: true,
-    cost: false,
     cache: false,
     shells: false,
   },
@@ -354,7 +347,6 @@ const LEVELS: Level[] = [
     quotaReset: false,
     quotaMonthly: false,
     compactLeft: true,
-    cost: false,
     cache: false,
     shells: false,
     model: false,
@@ -367,7 +359,6 @@ interface Readings {
   session: SessionUsage | undefined
   location: SessionLocation
   window: { tokens?: TokenRecord; model?: ModelRef }
-  limit: number | undefined
   modelName: string | undefined
   branch: string | undefined
   diff: DiffReading | undefined
@@ -378,7 +369,7 @@ interface Readings {
   now: number
   /** The sub-agents at work under this session, when any are running. */
   fleet: FleetReading | undefined
-  /** The model bills per token: the right chain reads quota and cost, not speed. */
+  /** The model bills per token: the right chain reads quota and tokens, not speed. */
   paid: boolean
   /**
    * The spend runs through OpenCode's own billing — the Console catalog or
@@ -542,7 +533,7 @@ export default Plugin.define({
       on("session.created", () => bump()),
       on("session.deleted", () => bump()),
       on("session.status", () => bump()),
-      // Cost, tokens and the context window live on the session record.
+      // Tokens live on the session record.
       on("session.usage.updated", () => bump()),
       on("session.model.selected", () => bump()),
       on("vcs.branch.updated", () => bump()),
@@ -574,7 +565,7 @@ export default Plugin.define({
     /**
      * The window's occupant: the newest assistant message that has reported
      * usage. The session record's token totals are cumulative across turns,
-     * so the context and cache segments read the last request's own record.
+     * so the cache segment reads the last request's own record.
      */
     const windowInfo = (sessionID: string): { tokens?: TokenRecord; model?: ModelRef } =>
       latestWindow(context.data.session.message.list(sessionID) as WindowRow[] | undefined)
@@ -590,7 +581,7 @@ export default Plugin.define({
     const modelCache = new Map<string, CatalogEntry | undefined>()
     const modelCacheKey = (model: ModelRef): string => `${model.providerID}\u0000${model.id}`
 
-    /** The model's catalogue entry: its display name and declared context window. */
+    /** The model's catalogue entry: its display name and price. */
     const modelInfo = (model: ModelRef | undefined) => {
       if (!model?.id || !model.providerID) return undefined
       const key = modelCacheKey(model)
@@ -1069,40 +1060,37 @@ export default Plugin.define({
     }
 
     /**
-     * The context window: pressure shades (surface below 50%
-     * orange from 50, red from 80), the share used, and — space willing —
-     * the token count itself.
+     * The streaming speed reading: the live gauge and rate, the turn average,
+     * or the last settled figure at rest. Nothing measured yet draws nothing.
      */
-    const contextSegment = (r: Readings, level: Level): Segment => {
-      const used = contextUsed(r.window.tokens)
-      const limit = r.limit
-      let bg: string = TN.surface
-      let fg: string = TN.cyan
-      let pct: number | undefined
-      if (limit !== undefined && limit > 0) {
-        pct = (used / limit) * 100
-        if (pct >= 80) {
-          bg = TN.red
-          fg = TN.fg
-        } else if (pct >= 50) {
-          bg = TN.orange
-          fg = TN.bg
+    const speedSegment = (r: Readings, level: Level): Segment | undefined => {
+      const parts: Part[] = []
+      if (r.live !== undefined) {
+        if (level.gauge !== false && r.meter !== undefined) {
+          const peak = Math.max(gaugePeak(r.meter), r.live)
+          parts.push(...bar((r.live / peak) * 100, 5, speedColor(r.live), TN.comment), p(" ", TN.fg))
         }
+        parts.push(p(`↯ ${formatRate(r.live)}`, speedColor(r.live)))
       }
-      const parts: Part[] = [p(ICON_CTX, fg)]
-      if (pct === undefined) {
-        parts.push(p(` ${compact(used)}`, TN.comment))
-      } else {
-        parts.push(p(` ${Math.round(pct)}%`, fg))
-        if (level.tokens !== false) parts.push(p(` — ${compact(used)}`, fg))
+      if (r.cum !== undefined) {
+        if (r.live !== undefined) parts.push(p(" · ", TN.comment))
+        parts.push(p(`μ ${formatRate(r.cum)}`, speedColor(r.cum)))
       }
-      return seg(bg, parts)
+      if (parts.length > 0) {
+        parts.push(p(" tok/s", TN.comment))
+        return seg(TN.bg, parts)
+      }
+      if (r.meter?.final !== undefined) {
+        // At rest: the last settled figure, dimmed.
+        return seg(TN.bg, [p(`↯ ${formatRate(r.meter.final.tps)}`, TN.comment), p(" tok/s", TN.comment)])
+      }
+      return undefined
     }
 
     /**
      * The right chain for a model served from this machine — the metrics
-     * @rashidrazak/opencode-status-line presents: shells, speed, context,
-     * cache, cost. The two readings that swing in and out — shells (a
+     * @rashidrazak/opencode-status-line presents: shells, speed, cache.
+     * The two readings that swing in and out — shells (a
      * shell starting or stopping) and speed (its gauge and figures appearing
      * and resting) — take the front seats, so in a right-anchored chain there
      * is nothing left of them to shift: the empty gap absorbs their flux and
@@ -1118,41 +1106,14 @@ export default Plugin.define({
         segments.push(seg(TN.surface, [p(shellsLabel(r.shells), TN.orange)]))
       }
 
-      // Speed next — the most volatile reading, pinned to the darkest shade
-      // so it never collides with the context segment's threshold colour.
-      {
-        const parts: Part[] = []
-        if (r.live !== undefined) {
-          if (level.gauge !== false && r.meter !== undefined) {
-            const peak = Math.max(gaugePeak(r.meter), r.live)
-            parts.push(...bar((r.live / peak) * 100, 5, speedColor(r.live), TN.comment), p(" ", TN.fg))
-          }
-          parts.push(p(`↯ ${formatRate(r.live)}`, speedColor(r.live)))
-        }
-        if (r.cum !== undefined) {
-          if (r.live !== undefined) parts.push(p(" · ", TN.comment))
-          parts.push(p(`μ ${formatRate(r.cum)}`, speedColor(r.cum)))
-        }
-        if (parts.length > 0) {
-          parts.push(p(" tok/s", TN.comment))
-          segments.push(seg(TN.bg, parts))
-        } else if (r.meter?.final !== undefined) {
-          // At rest: the last settled figure, dimmed.
-          segments.push(
-            seg(TN.bg, [
-              p(`↯ ${formatRate(r.meter.final.tps)}`, TN.comment),
-              p(" tok/s", TN.comment),
-            ]),
-          )
-        }
-        // Nothing measured yet: the segment stays off until the first stream.
-      }
+      // Speed next — the most volatile reading, pinned to the darkest shade.
+      const speed = speedSegment(r, level)
+      if (speed !== undefined) segments.push(speed)
 
-      segments.push(contextSegment(r, level))
-
-      // Alternate beneath the context segment so no two neighbours repeat a
+      // Alternate beneath the preceding segment so no two neighbours repeat a
       // shade.
-      let next = oppositeDark(segments[segments.length - 1]!.bg)
+      const last = segments[segments.length - 1]
+      let next = last !== undefined ? oppositeDark(last.bg) : TN.bg
 
       if (level.cache !== false) {
         const share = cacheShare(r.window.tokens)
@@ -1161,14 +1122,6 @@ export default Plugin.define({
         if (level.tokens !== false) parts.push(p(` — ${compact(read)}`, TN.comment))
         segments.push(seg(next, parts))
         next = oppositeDark(next)
-      }
-
-      if (level.cost !== false) {
-        const cost = r.session?.cost
-        if (typeof cost === "number" && cost > 0) {
-          segments.push(seg(next, [p(money(cost), TN.green)]))
-          next = oppositeDark(next)
-        }
       }
 
       return segments
@@ -1278,19 +1231,18 @@ export default Plugin.define({
     }
 
     /**
-     * The right chain for a model that bills per token: the context window,
-     * what the session has spent, and the plan's remaining quota with its
-     * reset countdowns — the paid right side. Each quota reading belongs to
+     * The right chain for a model that bills per token: what the session has
+     * spent and the plan's remaining quota with its reset countdowns — the
+     * paid right side. Each quota reading belongs to
      * the spend it measures: the plan's own windows for a session on that
      * plan (OpenCode Go's or CommandCode's), the budget for a session on
      * OpenCode's billing with no window on the line, and a metered session
-     * on a provider brought by key carries its cost alone. Cost keeps the
-     * tail, where the figures in flux cannot shift it, and the gap absorbs
+     * on a provider brought by key carries its tokens alone. The gap absorbs
      * the rest.
      */
-    const paidChain = (r: Readings, level: Level): Segment[] => {
-      const segments: Segment[] = [contextSegment(r, level)]
-      let next = oppositeDark(segments[0]!.bg)
+    const paidChain = (r: Readings, level: Level, start: string = TN.bg): Segment[] => {
+      const segments: Segment[] = []
+      let next: string = start
 
       const add = (parts: Part[]) => {
         segments.push(seg(next, parts))
@@ -1298,8 +1250,7 @@ export default Plugin.define({
       }
 
       // What the session has billed: prompt in, generation and reasoning out.
-      // Cache traffic is priced apart, and the context segment already
-      // carries the window itself.
+      // Cache traffic is priced apart.
       {
         const tokens = r.tokens
         const input = tokens?.input ?? 0
@@ -1323,7 +1274,7 @@ export default Plugin.define({
       // workspace budget is the reading of Console spend, and stands in when
       // no window is on the line. A metered session on a provider brought by
       // key is billed by that provider directly and never goes through the
-      // workspace: neither reading is its, and drawing them beside the cost
+      // workspace: neither reading is its, and drawing them on its line
       // would report another plan's allowance as this session's.
       const meters = quotaMeters(r.quota?.windows, r.quota?.monthlyLabel ?? "30d")
       const budget = r.onPlan && meters.length === 0 ? budgetMeter(r.quota?.budgets) : undefined
@@ -1338,13 +1289,6 @@ export default Plugin.define({
         const segment = quotaSegment(meter, r.now, level, next)
         segments.push(segment)
         next = oppositeDark(segment.bg)
-      }
-
-      if (level.cost !== false) {
-        const cost = r.session?.cost
-        if (typeof cost === "number" && cost > 0) {
-          add([p(money(cost), TN.green)])
-        }
       }
 
       return segments
@@ -1382,19 +1326,35 @@ export default Plugin.define({
 
     /**
      * The right chain, by what the model costs: a paid model answers with
-     * spend and quota, a local one with the speed and cache readings that
-     * matter when nothing is metered.
+     * speed, spend and quota, a local one with the speed and cache readings
+     * that matter when nothing is metered.
      *
-     * The fleet takes the front seat either way. It swings in and out as
-     * sub-agents spawn and finish, and in a right-anchored chain only the
-     * front has the gap to absorb that flux — behind the context window it
-     * would shove the tokens, the quota countdowns and the cost sideways on
-     * every spawn. Its shade is picked from the segment that follows it, so
-     * the dark alternation holds whichever readings are present.
+     * The fleet takes the front seat on the local chain. It swings in and out
+     * as sub-agents spawn and finish, and in a right-anchored chain only the
+     * front has the gap to absorb that flux — behind the tokens it would shove
+     * them and the quota countdowns sideways on every spawn. On the paid chain
+     * the speed segment holds the leftmost seat, with the fleet after it when
+     * sub-agents are running. Shades are picked from each segment's neighbour
+     * so the dark alternation holds whichever readings are present.
      */
     const rightChain = (r: Readings, level: Level): Segment[] => {
-      const segments = r.paid ? paidChain(r, level) : localChain(r, level)
       const parts = agentParts(r, level)
+      if (r.paid) {
+        const head: Segment[] = []
+        let next: string = TN.bg
+        const speed = speedSegment(r, level)
+        if (speed !== undefined) {
+          head.push(speed)
+          next = oppositeDark(speed.bg)
+        }
+        if (parts !== undefined) {
+          const fleetBg = speed !== undefined ? next : TN.surface
+          head.push(seg(fleetBg, parts))
+          next = oppositeDark(fleetBg)
+        }
+        return [...head, ...paidChain(r, level, next)]
+      }
+      const segments = localChain(r, level)
       if (parts === undefined || segments.length === 0) return segments
       return [seg(oppositeDark(segments[0]!.bg), parts), ...segments]
     }
@@ -1424,7 +1384,6 @@ export default Plugin.define({
         session,
         location,
         window,
-        limit: typeof info?.limit?.context === "number" && info.limit.context > 0 ? info.limit.context : undefined,
         modelName: info?.name ?? modelRef?.id,
         branch: branchOf(location),
         diff: diffReadingFor(location, now),

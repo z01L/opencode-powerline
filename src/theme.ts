@@ -30,7 +30,6 @@ export const ICON_FOLDER = "\uf07b"
 export const ICON_AUTO = "\uf0e7"
 export const ICON_PLAN = "\uf0cb"
 export const ICON_MODEL = "✦"
-export const ICON_CTX = "\uf2db"
 export const ICON_CLOCK = "\uf017"
 export const ICON_CAL = "\uf073"
 /** The fleet of sub-agents — a group, so it never reads as the agent on the left. */

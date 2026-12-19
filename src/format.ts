@@ -1,5 +1,5 @@
 /**
- * Formatting for the status line: token counts, money, quota countdowns, and
+ * Formatting for the status line: token counts, quota countdowns, and
  * the readings drawn from a session's token record. Pure, no host imports.
  */
 
@@ -8,11 +8,6 @@ export function compact(value: number): string {
   if (value < 1_000) return String(Math.round(value))
   if (value < 1_000_000) return `${(value / 1_000).toFixed(1)}k`
   return `${(value / 1_000_000).toFixed(1)}M`
-}
-
-/** `$0.75` — US dollars, two decimals. */
-export function money(value: number): string {
-  return `$${value.toFixed(2)}`
 }
 
 /** `17:00` — a wall-clock time in the viewer's own zone, zero-padded. */

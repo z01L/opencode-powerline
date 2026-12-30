@@ -13,7 +13,7 @@
  *           — all three windows always on the line, each carrying its reset
  *             countdown and remaining share. Each reading belongs to the
  *             spend it measures: the windows only for a session on the plan
- *             that reports them — OpenCode Go's, or CommandCode's own — the
+ *             that reports them — OpenCode Go's, CommandCode's or Vercel's — the
  *             budget for one on OpenCode's billing with no window on the
  *             line, and a metered session on a provider brought by key draws
  *             the tokens alone.
@@ -85,12 +85,9 @@ import {
 } from "./meter.ts"
 import { rateReading, type RateReading } from "./rate.ts"
 import { refreshRatePolicies } from "./rate-sync.ts"
-import {
-  COMMANDCODE_PROVIDER,
-  fetchCommandCodeQuota,
-  type PlanMeter,
-  type PlanWindows,
-} from "./commandcode.ts"
+import { COMMANDCODE_PROVIDER, fetchCommandCodeQuota } from "./commandcode.ts"
+import { VERCEL_PROVIDER, fetchVercelQuota } from "./vercel.ts"
+import type { PlanMeter, PlanWindows } from "./quota.ts"
 import {
   compact,
   clock,
@@ -732,24 +729,28 @@ export default Plugin.define({
       typeof model?.providerID === "string" && PLAN_PROVIDERS.has(model.providerID)
 
     /**
-     * The two quota sources, keyed by what they measure rather than by which
+     * The quota sources, keyed by what they measure rather than by which
      * provider aliases them: the host's reading serves both OpenCode billing
-     * providers, while CommandCode's own billing API serves its sessions.
+     * providers, while CommandCode's and Vercel's own billing APIs serve
+     * their sessions.
      */
     const HOST_QUOTA = "host"
     const COMMANDCODE_QUOTA = COMMANDCODE_PROVIDER
+    const VERCEL_QUOTA = VERCEL_PROVIDER
 
     /**
      * The monthly window's label. Go's window closes after a fixed 30 days;
-     * CommandCode's closes on the subscription's renewal date, a full billing
-     * month later, so it draws `1mo` rather than claiming a 30-day span.
+     * CommandCode's closes on the subscription's renewal date and Vercel's
+     * monthly Token Pass pool resets with the billing period, so both draw
+     * `1mo` rather than claiming a 30-day span.
      */
     const monthlyWindowLabel = (source: string): string =>
-      source === COMMANDCODE_QUOTA ? "1mo" : "30d"
+      source === COMMANDCODE_QUOTA || source === VERCEL_QUOTA ? "1mo" : "30d"
 
     /** Which quota source a model's provider draws on, if any. */
     const quotaSource = (providerID: ModelRef["providerID"]): string | undefined => {
       if (providerID === COMMANDCODE_PROVIDER) return COMMANDCODE_QUOTA
+      if (providerID === VERCEL_PROVIDER) return VERCEL_QUOTA
       if (typeof providerID === "string" && PLAN_PROVIDERS.has(providerID)) return HOST_QUOTA
       return undefined
     }
@@ -857,13 +858,17 @@ export default Plugin.define({
       })
     }
 
-    /** The host's plan windows and budgets, or CommandCode's own billing read. */
+    /** The host's plan windows and budgets, or a provider's own billing read. */
     const readQuota = async (
       source: string,
       location: SessionLocation,
     ): Promise<{ windows: PlanWindows | null; budgets: UsageBudget[] } | undefined> => {
       if (source === COMMANDCODE_QUOTA) {
         const windows = await fetchCommandCodeQuota(context.client)
+        return windows === undefined ? undefined : { windows, budgets: [] }
+      }
+      if (source === VERCEL_QUOTA) {
+        const windows = await fetchVercelQuota(context.client)
         return windows === undefined ? undefined : { windows, budgets: [] }
       }
 
@@ -1235,7 +1240,7 @@ export default Plugin.define({
      * spent and the plan's remaining quota with its reset countdowns — the
      * paid right side. Each quota reading belongs to
      * the spend it measures: the plan's own windows for a session on that
-     * plan (OpenCode Go's or CommandCode's), the budget for a session on
+     * plan (OpenCode Go's, CommandCode's or Vercel's), the budget for a session on
      * OpenCode's billing with no window on the line, and a metered session
      * on a provider brought by key carries its tokens alone. The gap absorbs
      * the rest.

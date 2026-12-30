@@ -15,9 +15,10 @@ It merges three things:
 - **The plan quota and spend readings** — when the model bills per
   token, the right side swaps cache for session tokens and the plan's
   remaining quota, keeping speed at its left: all three windows — 5h, 7d and the month — always on
-  the line, each with its reset countdown and remaining share. OpenCode Go and
-  CommandCode each report their own windows; a metered session on another
-  provider brought by key shows its tokens alone, since no plan reading is its.
+  the line, each with its reset countdown and remaining share. OpenCode Go,
+  CommandCode and Vercel AI Gateway's Token Pass each report their own windows;
+  a metered session on another provider brought by key shows its tokens alone,
+  since no plan reading is its.
 
 ```
  Left (the chain):                 Right (the metrics):
@@ -50,7 +51,7 @@ so it draws red:
 |------|----------|--------|
 | **Left** | agent (when the session record carries one), model (with `ZDR` while zero data retention is requested, and `▲2×` / `▼50%` →17:00 while a rate window is live), folder, git branch + uncommitted changes | the powerline chain, sourced from OpenCode's host APIs |
 | **Right, local** | running sub-agents, running shells, speed (↯ sliding, μ turn average), cache share | `@rashidrazak/opencode-status-line`'s default segment set, plus the sub-agent tree |
-| **Right, paid** | speed (↯ sliding, μ turn average) leftmost, running sub-agents, session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, monthly), each as countdown + label + share; the quota segments only for a session that runs through OpenCode's own billing or CommandCode's plan | speed from streamed deltas, tokens from the session record, quota from `client.experimental.usage.limits` for OpenCode Go/Console and CommandCode's own billing endpoints for its plan |
+| **Right, paid** | speed (↯ sliding, μ turn average) leftmost, running sub-agents, session tokens (⇡ prompt in, ⇣ generation + reasoning out), all three plan quota windows (5h, 7d, monthly), each as countdown + label + share; the quota segments only for a session that runs through OpenCode's own billing, CommandCode's plan or Vercel AI Gateway's Token Pass | speed from streamed deltas, tokens from the session record, quota from `client.experimental.usage.limits` for OpenCode Go/Console, CommandCode's own billing endpoints for its plan, and Vercel AI Gateway's `/v1/credits` for Token Pass |
 
 The readings that swing in and out — the sub-agent fleet (agents spawning and
 finishing), shells (starting or stopping) and speed (its gauge and figures
@@ -151,8 +152,9 @@ Each reading belongs to the spend it measures. The Go plan's 5h/7d/monthly
 windows meter the plan's allowance, so they are drawn only for a session on
 the Go plan (`opencode-go`). CommandCode's windows are read from its own
 billing API and drawn only for a CommandCode session; the provider's key is
-only sent to `api.commandcode.ai`. The workspace's budget is the reading of
-spend through OpenCode's Console billing, and stands in when no window is on
+only sent to `api.commandcode.ai`. Vercel AI Gateway's Token Pass windows are
+read from `/v1/credits` and drawn only for a Vercel session. The workspace's
+budget is the reading of spend through OpenCode's Console billing, and stands in when no window is on
 the line — one meter never speaks for two. A metered session on a provider
 brought by key — DeepInfra, Anthropic, any provider with your own API key —
 is billed by that provider directly at its per-token prices and never goes
@@ -180,10 +182,11 @@ can honestly report.
 
 It is not a missing feature for most subscriptions. OpenCode's own quota
 surface (`client.experimental.usage.limits`) covers the OpenCode Go plan's
-windows and the Console workspace's budgets. CommandCode is the exception the
-line knows how to read: its plan exposes the same 5-hour, weekly and monthly
-shape through its own billing API, so a CommandCode session gets the paid
-face with its own windows (below). Provider-side subscription usage
+windows and the Console workspace's budgets. CommandCode and Vercel AI Gateway
+are the exceptions the line knows how to read: CommandCode's plan exposes the
+same 5-hour, weekly and monthly shape through its own billing API, and Vercel's
+Token Pass exposes a 5-hour cap and monthly allowance through its credits API,
+so both get the paid face with their own windows (below). Provider-side subscription usage
 elsewhere — your ChatGPT plan's limits, for instance — is not exposed as a
 readable surface in v2.5; the only trace of it is an event the host fires
 when the provider rejects a request for exceeding those limits. There are no
@@ -207,6 +210,18 @@ added to the same pool; an unknown plan omits the monthly window rather than
 guessing a cap. The key is sent only to `api.commandcode.ai`, and the line
 never logs or caches it. A CommandCode session with no active subscription
 keeps the tokens, with no windows.
+
+### Vercel AI Gateway's Token Pass windows
+
+Vercel AI Gateway's Token Pass paces usage with a fixed five-hour cap on the
+$5 tier and a monthly allowance shared by both tiers. The host's quota read
+does not cover it, so the line reads `GET https://ai-gateway.vercel.sh/v1/credits`
+with the active Vercel credential, falling back to `AI_GATEWAY_API_KEY` and
+`VERCEL_OIDC_TOKEN`. The 5-hour window draws the share remaining against its
+limit, and the monthly window draws the share remaining of the granted pool,
+labelled `1mo` because it resets with the billing period. The key is sent only
+to `ai-gateway.vercel.sh`; the line never logs or caches it. A Vercel session
+with no active Token Pass keeps the tokens, with no windows.
 
 ### Zero data retention
 
@@ -316,8 +331,9 @@ where they are real:
   cached VCS registry (`location.vcs.info`, `client.vcs.status`), refreshed
   on a 5 s interval and re-asked after each turn.
 - **Quota off the paint path.** The plan's windows are read through the
-  client's quota surface, or CommandCode's billing API, at most once a minute
-  — and again after each turn — so streaming never waits on it.
+  client's quota surface, CommandCode's billing API or Vercel AI Gateway's
+  credits API, at most once a minute — and again after each turn — so
+  streaming never waits on it.
 
 The speed estimation keeps the parts that make the figures honest: streamed
 characters bucketed per 100 ms, separate calibrated chars-per-token ratios
@@ -349,6 +365,8 @@ the μ average.
 | `src/rate.ts` | Time-based rate windows: catalogue parsing and the live multiplier reading |
 | `src/rate-sync.ts` | The cached Go and CommandCode rate catalogues |
 | `src/commandcode.ts` | CommandCode's plan windows, read from its billing API |
+| `src/vercel.ts` | Vercel AI Gateway's Token Pass windows, read from `/v1/credits` |
+| `src/quota.ts` | Shared quota window shapes and provider credential lookup |
 
 ## Credits
 
